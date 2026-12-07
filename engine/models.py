@@ -1,0 +1,48 @@
+"""Core data types of the simulation."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Server:
+    id: str
+    cpu_units_per_tick: int
+    mem_mb: int
+    rate_limit_per_sec: int  # max REQUEST_STARTED events per tick (1 tick = 1 second)
+
+    def runtime_for(self, request: Request) -> int:
+        """Ticks needed to finish `request` when it has this server's full CPU."""
+        return -(-request.work_units // self.cpu_units_per_tick)  # ceil division
+
+
+@dataclass(frozen=True)
+class Request:
+    id: str
+    arrival_t: int
+    work_units: int
+    mem_mb: int
+    seq: int  # row position in requests.csv; used for deterministic tie-breaking
+
+
+@dataclass(frozen=True)
+class SimulationConfig:
+    # Name of the server selection strategy (see engine/strategies.py).
+    strategy: str = "fastest"
+    # Max number of requests allowed to wait in the queue. None = unbounded.
+    # 0 means "never queue": a request that cannot start immediately is dropped.
+    max_queue_length: int | None = None
+    # Max number of ticks a request may wait before it is dropped. None = no timeout.
+    max_wait_ticks: int | None = None
+
+
+# Event names written to run.jsonl
+ARRIVED = "REQUEST_ARRIVED"
+STARTED = "REQUEST_STARTED"
+FINISHED = "REQUEST_FINISHED"
+DROPPED = "REQUEST_DROPPED"
+
+# Reasons attached to REQUEST_DROPPED events
+DROP_INVALID = "invalid_request"   # work_units <= 0 or mem_mb < 0
+DROP_NO_FIT = "no_server_fits"     # request needs more memory than any server has
+DROP_TIMEOUT = "timeout"           # waited longer than max_wait_ticks
+DROP_QUEUE_FULL = "queue_full"     # queue already holds max_queue_length requests

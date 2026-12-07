@@ -1,0 +1,155 @@
+"""Engine tests. Run with:  python -m unittest discover -s tests -v"""
+
+import importlib.util
+import json
+import random
+import tempfile
+import unittest
+from pathlib import Path
+
+from engine import Request, Server, SimulationConfig, load_requests, load_servers, simulate, write_run_jsonl
+from engine.loader import save_servers
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+
+_spec = importlib.util.spec_from_file_location("validate_run", ROOT / "tools" / "validate_run.py")
+validate_run = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(validate_run)
+
+
+def run_validator(servers, requests, events):
+    """Write the inputs and output to disk and check them with the provided validator."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        save_servers(tmp / "servers.json", servers)
+        with (tmp / "requests.csv").open("w", encoding="utf-8", newline="") as f:
+            f.write("t,request_id,work_units,mem_mb\n")
+            for r in requests:
+                f.write(f"{r.arrival_t},{r.id},{r.work_units},{r.mem_mb}\n")
+        write_run_jsonl(tmp / "run.jsonl", events)
+
+        _, v_servers = validate_run.load_servers(tmp / "servers.json")
+        v_requests = validate_run.load_requests(tmp / "requests.csv")
+        v_events = validate_run.parse_run_jsonl(tmp / "run.jsonl")
+        ok, issues, _ = validate_run.validate(v_servers, v_requests, v_events)
+        return ok, [i.msg for i in issues if i.level == "ERROR"]
+
+
+def req(rid, t, work, mem, seq):
+    return Request(id=rid, arrival_t=t, work_units=work, mem_mb=mem, seq=seq)
+
+
+def dropped(events):
+    return {e["request_id"]: e["reason"] for e in events if e["event"] == "REQUEST_DROPPED"}
+
+
+class SampleDataTest(unittest.TestCase):
+    def setUp(self):
+        self.servers = load_servers(DATA / "servers.json")
+        self.requests = load_requests(DATA / "requests.csv")
+
+    def test_matches_provided_sample_run(self):
+        events = simulate(self.servers, self.requests)
+        sample = ROOT.parent / "load-balancer-test-data" / "run.jsonl"
+        if not sample.exists():
+            self.skipTest("provided sample run.jsonl not found")
+        expected = [json.loads(line) for line in sample.read_text(encoding="utf-8").splitlines() if line.strip()]
+        key = lambda e: json.dumps(e, sort_keys=True)
+        self.assertEqual(sorted(map(key, events)), sorted(map(key, expected)))
+
+    def test_passes_validator_with_every_strategy(self):
+        for strategy in ("fastest", "best_fit", "round_robin"):
+            with self.subTest(strategy=strategy):
+                events = simulate(self.servers, self.requests, SimulationConfig(strategy=strategy))
+                ok, errors = run_validator(self.servers, self.requests, events)
+                self.assertTrue(ok, errors)
+
+    def test_deterministic(self):
+        first = simulate(self.servers, self.requests)
+        for _ in range(5):
+            self.assertEqual(simulate(self.servers, self.requests), first)
+
+
+class OverloadTest(unittest.TestCase):
+    servers = [Server("s1", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1)]
+
+    def test_request_too_large_for_every_server_is_dropped(self):
+        events = simulate(self.servers, [req("big", 0, 10, 4096, 0)])
+        self.assertEqual(dropped(events), {"big": "no_server_fits"})
+
+    def test_invalid_request_is_dropped(self):
+        events = simulate(self.servers, [req("zero", 0, 0, 100, 0)])
+        self.assertEqual(dropped(events), {"zero": "invalid_request"})
+
+    def test_queue_full_drops_newest(self):
+        requests = [req(f"r{i}", 0, 10, 100, i) for i in range(4)]
+        events = simulate(self.servers, requests, SimulationConfig(max_queue_length=1))
+        # r0 starts, r1 waits, r2 and r3 don't fit in the queue
+        self.assertEqual(dropped(events), {"r2": "queue_full", "r3": "queue_full"})
+
+    def test_zero_queue_means_drop_instead_of_wait(self):
+        requests = [req("a", 0, 10, 100, 0), req("b", 0, 10, 100, 1)]
+        events = simulate(self.servers, requests, SimulationConfig(max_queue_length=0))
+        self.assertEqual(dropped(events), {"b": "queue_full"})
+
+    def test_timeout(self):
+        requests = [req("long", 0, 100, 100, 0), req("waits", 0, 10, 100, 1)]
+        events = simulate(self.servers, requests, SimulationConfig(max_wait_ticks=3))
+        # "long" holds s1 for 10 ticks; "waits" is dropped once it has waited more than 3 ticks
+        self.assertEqual(dropped(events), {"waits": "timeout"})
+        drop = next(e for e in events if e["event"] == "REQUEST_DROPPED")
+        self.assertEqual(drop["t"], 4)
+
+    def test_small_request_is_not_blocked_by_large_one_ahead(self):
+        servers = [
+            Server("big", cpu_units_per_tick=10, mem_mb=1024, rate_limit_per_sec=1),
+            Server("small", cpu_units_per_tick=10, mem_mb=256, rate_limit_per_sec=1),
+        ]
+        requests = [
+            req("first", 0, 50, 1000, 0),   # takes "big"
+            req("large", 0, 10, 1000, 1),   # must wait for "big"
+            req("tiny", 0, 10, 100, 2),     # can use "small" right away
+        ]
+        events = simulate(servers, requests)
+        tiny_start = next(e for e in events if e["event"] == "REQUEST_STARTED" and e["request_id"] == "tiny")
+        self.assertEqual((tiny_start["t"], tiny_start["server_id"]), (0, "small"))
+
+
+class RandomizedValidatorTest(unittest.TestCase):
+    """Generate many random scenarios and check every run with the provided validator."""
+
+    def test_random_scenarios(self):
+        rng = random.Random(42)  # fixed seed: the test itself is deterministic
+        configs = [
+            SimulationConfig(),
+            SimulationConfig(strategy="best_fit"),
+            SimulationConfig(strategy="round_robin"),
+            SimulationConfig(max_queue_length=3),
+            SimulationConfig(max_wait_ticks=5),
+            SimulationConfig(strategy="round_robin", max_queue_length=0),
+        ]
+        for scenario in range(40):
+            servers = [
+                Server(
+                    f"s{i}",
+                    cpu_units_per_tick=rng.randint(1, 20),
+                    mem_mb=rng.choice([256, 512, 1024, 2048]),
+                    rate_limit_per_sec=rng.randint(1, 3),
+                )
+                for i in range(rng.randint(1, 5))
+            ]
+            requests = [
+                req(f"r{i}", rng.randint(0, 30), rng.randint(1, 60), rng.choice([64, 128, 300, 700, 1500, 3000]), i)
+                for i in range(rng.randint(1, 60))
+            ]
+            for config in configs:
+                with self.subTest(scenario=scenario, config=config):
+                    events = simulate(servers, requests, config)
+                    ok, errors = run_validator(servers, requests, events)
+                    self.assertTrue(ok, errors[:5])
+                    self.assertEqual(simulate(servers, requests, config), events)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,65 @@
+"""Server selection strategies.
+
+A strategy picks one server for a request from a list of candidates.
+Every candidate is already known to be able to start the request right now
+(idle, enough memory, rate limit not reached). Ties are always broken by
+server id, so the choice is deterministic.
+"""
+
+from collections.abc import Sequence
+from typing import Protocol
+
+from .models import Request, Server
+
+
+class Strategy(Protocol):
+    def choose(self, request: Request, candidates: Sequence[Server]) -> Server: ...
+
+
+class Fastest:
+    """Pick the server that finishes the request soonest (highest CPU)."""
+
+    def choose(self, request: Request, candidates: Sequence[Server]) -> Server:
+        return min(candidates, key=lambda s: (s.runtime_for(request), s.id))
+
+
+class BestFit:
+    """Pick the server with the least memory that still fits the request.
+
+    Keeps large servers free for large requests.
+    """
+
+    def choose(self, request: Request, candidates: Sequence[Server]) -> Server:
+        return min(candidates, key=lambda s: (s.mem_mb, s.runtime_for(request), s.id))
+
+
+class RoundRobin:
+    """Rotate through servers in id order, skipping servers that can't take the request."""
+
+    def __init__(self, servers: Sequence[Server]) -> None:
+        self._order: list[str] = sorted(s.id for s in servers)
+        self._next = 0
+
+    def choose(self, request: Request, candidates: Sequence[Server]) -> Server:
+        by_id: dict[str, Server] = {s.id: s for s in candidates}
+        n = len(self._order)
+        for offset in range(n):
+            index = (self._next + offset) % n
+            server_id = self._order[index]
+            if server_id in by_id:
+                self._next = (index + 1) % n
+                return by_id[server_id]
+        raise ValueError("RoundRobin.choose called without candidates")
+
+
+STRATEGIES = ("fastest", "best_fit", "round_robin")
+
+
+def make_strategy(name: str, servers: Sequence[Server]) -> Strategy:
+    if name == "fastest":
+        return Fastest()
+    if name == "best_fit":
+        return BestFit()
+    if name == "round_robin":
+        return RoundRobin(servers)
+    raise ValueError(f"Unknown strategy '{name}'. Available: {', '.join(STRATEGIES)}")
