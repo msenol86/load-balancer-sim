@@ -6,24 +6,28 @@ Every candidate is already known to be able to start the request right now
 server id, so the choice is deterministic.
 """
 
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Protocol
 
 from .models import Request, Server
 
 
-class Strategy(Protocol):
-    def choose(self, request: Request, candidates: Sequence[Server]) -> Server: ...
+class Strategy(ABC):
+    """Base class for all server selection strategies."""
+
+    @abstractmethod
+    def choose(self, request: Request, candidates: Sequence[Server]) -> Server:
+        """Return one server from `candidates` (never empty) for `request`."""
 
 
-class Fastest:
+class Fastest(Strategy):
     """Pick the server that finishes the request soonest (highest CPU)."""
 
     def choose(self, request: Request, candidates: Sequence[Server]) -> Server:
         return min(candidates, key=lambda s: (s.runtime_for(request), s.id))
 
 
-class BestFit:
+class BestFit(Strategy):
     """Pick the server with the least memory that still fits the request.
 
     Keeps large servers free for large requests.
@@ -33,7 +37,7 @@ class BestFit:
         return min(candidates, key=lambda s: (s.mem_mb, s.runtime_for(request), s.id))
 
 
-class RoundRobin:
+class RoundRobin(Strategy):
     """Rotate through servers in id order, skipping servers that can't take the request."""
 
     def __init__(self, servers: Sequence[Server]) -> None:
@@ -41,14 +45,14 @@ class RoundRobin:
         self._next = 0
 
     def choose(self, request: Request, candidates: Sequence[Server]) -> Server:
-        by_id: dict[str, Server] = {s.id: s for s in candidates}
+        by_candidate_ids: dict[str, Server] = {s.id: s for s in candidates}
         n = len(self._order)
         for offset in range(n):
             index = (self._next + offset) % n
             server_id = self._order[index]
-            if server_id in by_id:
+            if server_id in by_candidate_ids:
                 self._next = (index + 1) % n
-                return by_id[server_id]
+                return by_candidate_ids[server_id]
         raise ValueError("RoundRobin.choose called without candidates")
 
 

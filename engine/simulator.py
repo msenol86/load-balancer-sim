@@ -25,19 +25,7 @@ import math
 from collections import deque
 from collections.abc import Sequence
 
-from .models import (
-    ARRIVED,
-    DROP_INVALID,
-    DROP_NO_FIT,
-    DROP_QUEUE_FULL,
-    DROP_TIMEOUT,
-    DROPPED,
-    FINISHED,
-    STARTED,
-    Request,
-    Server,
-    SimulationConfig,
-)
+from .models import DropReason, EventType, Request, Server, SimulationConfig
 from .strategies import make_strategy
 
 
@@ -60,7 +48,13 @@ def simulate(
     running: dict[str, tuple[Request, int]] = {}  # server_id -> (request, finish tick)
     events: list[dict] = []
 
-    def emit(t: int, event: str, request: Request, server_id: str | None = None, reason: str | None = None) -> None:
+    def emit(
+        t: int,
+        event: EventType,
+        request: Request,
+        server_id: str | None = None,
+        reason: DropReason | None = None,
+    ) -> None:
         ev = {"t": t, "event": event, "request_id": request.id}
         if server_id is not None:
             ev["server_id"] = server_id
@@ -74,17 +68,17 @@ def simulate(
         for server_id in sorted(running):
             request, finish_t = running[server_id]
             if finish_t == t:
-                emit(t, FINISHED, request, server_id)
+                emit(t, EventType.FINISHED,request, server_id)
                 del running[server_id]
 
         # 2. Arrivals
         while pending and pending[0].arrival_t == t:
             request = pending.popleft()
-            emit(t, ARRIVED, request)
+            emit(t, EventType.ARRIVED,request)
             if request.work_units <= 0 or request.mem_mb < 0:
-                emit(t, DROPPED, request, reason=DROP_INVALID)
+                emit(t, EventType.DROPPED,request, reason=DropReason.INVALID)
             elif request.mem_mb > max_server_mem:
-                emit(t, DROPPED, request, reason=DROP_NO_FIT)
+                emit(t, EventType.DROPPED,request, reason=DropReason.NO_FIT)
             else:
                 queue.append(request)
 
@@ -93,7 +87,7 @@ def simulate(
             waiting = []
             for request in queue:
                 if t - request.arrival_t > config.max_wait_ticks:
-                    emit(t, DROPPED, request, reason=DROP_TIMEOUT)
+                    emit(t, EventType.DROPPED,request, reason=DropReason.TIMEOUT)
                 else:
                     waiting.append(request)
             queue = waiting
@@ -115,13 +109,13 @@ def simulate(
             server = strategy.choose(request, candidates)
             starts[server.id] = starts.get(server.id, 0) + 1
             running[server.id] = (request, t + server.runtime_for(request))
-            emit(t, STARTED, request, server.id)
+            emit(t, EventType.STARTED,request, server.id)
         queue = waiting
 
         # 5. Queue limit: drop the newest waiting requests
         if config.max_queue_length is not None:
             while len(queue) > config.max_queue_length:
-                emit(t, DROPPED, queue.pop(), reason=DROP_QUEUE_FULL)
+                emit(t, EventType.DROPPED,queue.pop(), reason=DropReason.QUEUE_FULL)
 
         # Advance time. With an empty queue nothing can happen before the next
         # arrival or finish, so jump straight there.
@@ -141,8 +135,10 @@ def simulate(
 def summarize(requests: Sequence[Request], events: Sequence[dict]) -> dict:
     """Summary metrics for a finished run."""
     arrival = {r.id: r.arrival_t for r in requests}
-    waits = sorted(e["t"] - arrival[e["request_id"]] for e in events if e["event"] == STARTED)
-    count = lambda name: sum(1 for e in events if e["event"] == name)
+    waits = sorted(e["t"] - arrival[e["request_id"]] for e in events if e["event"] == EventType.STARTED)
+
+    def count(event: EventType) -> int:
+        return sum(1 for e in events if e["event"] == event)
 
     def percentile(p: float) -> int | None:
         # Same nearest-rank formula as validate_run.py
@@ -153,9 +149,9 @@ def summarize(requests: Sequence[Request], events: Sequence[dict]) -> dict:
 
     return {
         "total_requests": len(requests),
-        "started": count(STARTED),
-        "finished": count(FINISHED),
-        "dropped": count(DROPPED),
+        "started": count(EventType.STARTED),
+        "finished": count(EventType.FINISHED),
+        "dropped": count(EventType.DROPPED),
         "avg_wait_ticks": sum(waits) / len(waits) if waits else None,
         "p50_wait_ticks": percentile(0.50),
         "p95_wait_ticks": percentile(0.95),

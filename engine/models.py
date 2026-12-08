@@ -1,6 +1,16 @@
 """Core data types of the simulation."""
 
 from dataclasses import dataclass
+from enum import StrEnum
+
+
+@dataclass(frozen=True)
+class Request:
+    id: str
+    arrival_t: int
+    work_units: int
+    mem_mb: int
+    seq: int  # row position in requests.csv; used for deterministic tie-breaking
 
 
 @dataclass(frozen=True)
@@ -16,15 +26,6 @@ class Server:
 
 
 @dataclass(frozen=True)
-class Request:
-    id: str
-    arrival_t: int
-    work_units: int
-    mem_mb: int
-    seq: int  # row position in requests.csv; used for deterministic tie-breaking
-
-
-@dataclass(frozen=True)
 class SimulationConfig:
     # Name of the server selection strategy (see engine/strategies.py).
     strategy: str = "fastest"
@@ -35,14 +36,19 @@ class SimulationConfig:
     max_wait_ticks: int | None = None
 
 
-# Event names written to run.jsonl
-ARRIVED = "REQUEST_ARRIVED"
-STARTED = "REQUEST_STARTED"
-FINISHED = "REQUEST_FINISHED"
-DROPPED = "REQUEST_DROPPED"
+class EventType(StrEnum):
+    """Event names written to run.jsonl."""
 
-# Reasons attached to REQUEST_DROPPED events
-DROP_INVALID = "invalid_request"   # work_units <= 0 or mem_mb < 0
-DROP_NO_FIT = "no_server_fits"     # request needs more memory than any server has
-DROP_TIMEOUT = "timeout"           # waited longer than max_wait_ticks
-DROP_QUEUE_FULL = "queue_full"     # queue already holds max_queue_length requests
+    ARRIVED = "REQUEST_ARRIVED"
+    STARTED = "REQUEST_STARTED"
+    FINISHED = "REQUEST_FINISHED"
+    DROPPED = "REQUEST_DROPPED"
+
+
+class DropReason(StrEnum):
+    """Reasons attached to REQUEST_DROPPED events."""
+
+    INVALID = "invalid_request"   # work_units <= 0 or mem_mb < 0
+    NO_FIT = "no_server_fits"     # request needs more memory than any server has
+    TIMEOUT = "timeout"           # waited longer than max_wait_ticks
+    QUEUE_FULL = "queue_full"     # queue already holds max_queue_length requests
