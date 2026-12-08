@@ -7,17 +7,17 @@ import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
-from .models import Request, Server
+from .models import SimRequest, SimServer
 
 
-def parse_servers(data: dict) -> list[Server]:
+def parse_servers(data: dict) -> list[SimServer]:
     if int(data.get("tick_seconds", 1)) != 1:
         raise ValueError("Only tick_seconds = 1 is supported")
 
-    servers: list[Server] = []
+    servers: list[SimServer] = []
     seen = set()
     for raw in data.get("servers", []):
-        server = Server(
+        server = SimServer(
             id=str(raw["id"]).strip(),
             cpu_units_per_tick=int(raw["cpu_units_per_tick"]),
             mem_mb=int(raw["mem_mb"]),
@@ -31,19 +31,19 @@ def parse_servers(data: dict) -> list[Server]:
     return servers
 
 
-def validate_server(server: Server) -> None:
+def validate_server(server: SimServer) -> None:
     if not server.id:
-        raise ValueError("Server id must not be empty")
+        raise ValueError("SimServer id must not be empty")
     for field in ("cpu_units_per_tick", "mem_mb", "rate_limit_per_sec"):
         if getattr(server, field) <= 0:
-            raise ValueError(f"Server '{server.id}': {field} must be > 0")
+            raise ValueError(f"SimServer '{server.id}': {field} must be > 0")
 
 
-def load_servers(path: Path) -> list[Server]:
+def load_servers(path: Path) -> list[SimServer]:
     return parse_servers(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
-def save_servers(path: Path, servers: Iterable[Server]) -> None:
+def save_servers(path: Path, servers: Iterable[SimServer]) -> None:
     data = {
         "tick_seconds": 1,
         "servers": [
@@ -59,8 +59,8 @@ def save_servers(path: Path, servers: Iterable[Server]) -> None:
     _atomic_write(Path(path), json.dumps(data, indent=2) + "\n")
 
 
-def load_requests(path: Path) -> list[Request]:
-    requests: list[Request] = []
+def load_requests(path: Path) -> list[SimRequest]:
+    requests: list[SimRequest] = []
     seen = set()
     with Path(path).open("r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
@@ -68,7 +68,7 @@ def load_requests(path: Path) -> list[Request]:
         if not required.issubset(reader.fieldnames or []):
             raise ValueError(f"requests.csv must contain columns: {sorted(required)}")
         for seq, row in enumerate(reader):
-            request = Request(
+            request = SimRequest(
                 id=row["request_id"].strip(),
                 arrival_t=int(row["t"]),
                 work_units=int(row["work_units"]),
@@ -80,7 +80,7 @@ def load_requests(path: Path) -> list[Request]:
             if request.id in seen:
                 raise ValueError(f"Duplicate request_id: {request.id}")
             if request.arrival_t < 0:
-                raise ValueError(f"Request '{request.id}': t must be >= 0")
+                raise ValueError(f"SimRequest '{request.id}': t must be >= 0")
             seen.add(request.id)
             requests.append(request)
     return requests

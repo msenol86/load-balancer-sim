@@ -2,10 +2,11 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import NotRequired, TypedDict
 
 
 @dataclass(frozen=True)
-class Request:
+class SimRequest:
     id: str
     arrival_t: int
     work_units: int
@@ -14,13 +15,13 @@ class Request:
 
 
 @dataclass(frozen=True)
-class Server:
+class SimServer:
     id: str
     cpu_units_per_tick: int
     mem_mb: int
     rate_limit_per_sec: int  # max REQUEST_STARTED events per tick (1 tick = 1 second)
 
-    def runtime_for(self, request: Request) -> int:
+    def runtime_for(self, request: SimRequest) -> int:
         """Ticks needed to finish `request` when it has this server's full CPU."""
         return -(-request.work_units // self.cpu_units_per_tick)  # ceil division
 
@@ -52,3 +53,13 @@ class DropReason(StrEnum):
     NO_FIT = "no_server_fits"     # request needs more memory than any server has
     TIMEOUT = "timeout"           # waited longer than max_wait_ticks
     QUEUE_FULL = "queue_full"     # queue already holds max_queue_length requests
+
+
+class Event(TypedDict):
+    """One line of run.jsonl."""
+
+    t: int
+    event: EventType
+    request_id: str
+    server_id: NotRequired[str]       # only on STARTED and FINISHED
+    reason: NotRequired[DropReason]   # only on DROPPED

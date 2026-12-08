@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from engine import Request, Server, SimulationConfig, load_requests, load_servers, simulate, write_run_jsonl
+from engine import SimRequest, SimServer, SimulationConfig, load_requests, load_servers, simulate, write_run_jsonl
 from engine.loader import save_servers
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,7 +37,7 @@ def run_validator(servers, requests, events):
 
 
 def req(rid, t, work, mem, seq):
-    return Request(id=rid, arrival_t=t, work_units=work, mem_mb=mem, seq=seq)
+    return SimRequest(id=rid, arrival_t=t, work_units=work, mem_mb=mem, seq=seq)
 
 
 def dropped(events):
@@ -72,7 +72,7 @@ class SampleDataTest(unittest.TestCase):
 
 
 class OverloadTest(unittest.TestCase):
-    servers = [Server("s1", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1)]
+    servers = [SimServer("s1", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1)]
 
     def test_request_too_large_for_every_server_is_dropped(self):
         events = simulate(self.servers, [req("big", 0, 10, 4096, 0)])
@@ -103,8 +103,8 @@ class OverloadTest(unittest.TestCase):
 
     def test_small_request_is_not_blocked_by_large_one_ahead(self):
         servers = [
-            Server("big", cpu_units_per_tick=10, mem_mb=1024, rate_limit_per_sec=1),
-            Server("small", cpu_units_per_tick=10, mem_mb=256, rate_limit_per_sec=1),
+            SimServer("big", cpu_units_per_tick=10, mem_mb=1024, rate_limit_per_sec=1),
+            SimServer("small", cpu_units_per_tick=10, mem_mb=256, rate_limit_per_sec=1),
         ]
         requests = [
             req("first", 0, 50, 1000, 0),   # takes "big"
@@ -131,7 +131,7 @@ class RandomizedValidatorTest(unittest.TestCase):
         ]
         for scenario in range(40):
             servers = [
-                Server(
+                SimServer(
                     f"s{i}",
                     cpu_units_per_tick=rng.randint(1, 20),
                     mem_mb=rng.choice([256, 512, 1024, 2048]),

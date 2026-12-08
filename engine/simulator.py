@@ -19,120 +19,226 @@ Order of processing inside one tick t (this is also the event order in run.jsonl
                  the queue; later requests may still start (no head-of-line blocking).
   5. QUEUE_FULL - if more than max_queue_length requests are still waiting, the
                  newest ones are dropped.
+
+Each step is a separate function. A step never changes the values it is given:
+it returns new values plus the events it produced.
 """
 
 import math
-from collections import deque
+from collections import Counter
 from collections.abc import Sequence
+from itertools import groupby
+from typing import NamedTuple
 
-from .models import DropReason, EventType, Request, Server, SimulationConfig
-from .strategies import make_strategy
+from .models import DropReason, Event, EventType, SimRequest, SimServer, SimulationConfig
+from .strategies import Strategy, make_strategy
+
+
+class RunningJob(NamedTuple):
+    """A request currently running on a server."""
+    request: SimRequest
+    finish_t: int  # tick at which it finishes
+
+
+type RunningMap = dict[str, RunningJob]  # server_id -> the request running on it
 
 
 def simulate(
-    servers: Sequence[Server],
-    requests: Sequence[Request],
+    servers: Sequence[SimServer],
+    requests: Sequence[SimRequest],
     config: SimulationConfig | None = None,
-) -> list[dict]:
+) -> list[Event]:
     """Run the simulation and return the list of events (in run.jsonl order)."""
     config = config or SimulationConfig()
     if not servers:
         raise ValueError("At least one server is required")
 
-    servers_by_id = sorted(servers, key=lambda s: s.id)
-    strategy = make_strategy(config.strategy, servers_by_id)
-    max_server_mem = max(s.mem_mb for s in servers)
+    servers = sorted(servers, key=lambda s: s.id)
+    strategy: Strategy = make_strategy(config.strategy, servers)
+    max_server_mem: int = max(s.mem_mb for s in servers)
+    arrivals = group_by_arrival(requests)
+    arrival_ticks = sorted(arrivals.keys())
 
-    pending = deque(sorted(requests, key=lambda r: (r.arrival_t, r.seq)))
-    queue: list[Request] = []
-    running: dict[str, tuple[Request, int]] = {}  # server_id -> (request, finish tick)
-    events: list[dict] = []
-
-    def emit(
-        t: int,
-        event: EventType,
-        request: Request,
-        server_id: str | None = None,
-        reason: DropReason | None = None,
-    ) -> None:
-        ev = {"t": t, "event": event, "request_id": request.id}
-        if server_id is not None:
-            ev["server_id"] = server_id
-        if reason is not None:
-            ev["reason"] = reason
-        events.append(ev)
-
-    t = pending[0].arrival_t if pending else 0
-    while pending or queue or running:
-        # 1. Finish requests
-        for server_id in sorted(running):
-            request, finish_t = running[server_id]
-            if finish_t == t:
-                emit(t, EventType.FINISHED,request, server_id)
-                del running[server_id]
-
-        # 2. Arrivals
-        while pending and pending[0].arrival_t == t:
-            request = pending.popleft()
-            emit(t, EventType.ARRIVED,request)
-            if request.work_units <= 0 or request.mem_mb < 0:
-                emit(t, EventType.DROPPED,request, reason=DropReason.INVALID)
-            elif request.mem_mb > max_server_mem:
-                emit(t, EventType.DROPPED,request, reason=DropReason.NO_FIT)
-            else:
-                queue.append(request)
-
-        # 3. Timeouts
-        if config.max_wait_ticks is not None:
-            waiting = []
-            for request in queue:
-                if t - request.arrival_t > config.max_wait_ticks:
-                    emit(t, EventType.DROPPED,request, reason=DropReason.TIMEOUT)
-                else:
-                    waiting.append(request)
-            queue = waiting
-
-        # 4. Start requests
-        starts: dict[str, int] = {}
-        waiting = []
-        for request in queue:
-            candidates = [
-                s
-                for s in servers_by_id
-                if s.id not in running
-                and s.mem_mb >= request.mem_mb
-                and starts.get(s.id, 0) < s.rate_limit_per_sec
-            ]
-            if not candidates:
-                waiting.append(request)
-                continue
-            server = strategy.choose(request, candidates)
-            starts[server.id] = starts.get(server.id, 0) + 1
-            running[server.id] = (request, t + server.runtime_for(request))
-            emit(t, EventType.STARTED,request, server.id)
-        queue = waiting
-
-        # 5. Queue limit: drop the newest waiting requests
-        if config.max_queue_length is not None:
-            while len(queue) > config.max_queue_length:
-                emit(t, EventType.DROPPED,queue.pop(), reason=DropReason.QUEUE_FULL)
-
-        # Advance time. With an empty queue nothing can happen before the next
-        # arrival or finish, so jump straight there.
-        if queue:
-            t += 1
-        else:
-            next_times = [f for _, f in running.values()]
-            if pending:
-                next_times.append(pending[0].arrival_t)
-            if not next_times:
-                break
-            t = min(next_times)
-
+    queue: list[SimRequest] = []
+    running: RunningMap = {}
+    events: list[Event] = []
+    t = arrival_ticks[0] if arrival_ticks else None
+    while t is not None:
+        running, finished = finish_requests(running, t)
+        accepted, arrived = admit_arrivals(arrived=arrivals.get(t, []), t=t, max_server_mem=max_server_mem)
+        queue, timed_out = drop_timeouts(queue + accepted, t, config.max_wait_ticks)
+        queue, running, started = start_requests(queue, running, servers, strategy, t)
+        queue, overflowed = enforce_queue_limit(queue, config.max_queue_length, t)
+        events += finished + arrived + timed_out + started + overflowed
+        t = next_tick(t, queue, running, next_arrival(arrival_ticks, t))
     return events
 
 
-def summarize(requests: Sequence[Request], events: Sequence[dict]) -> dict:
+# --- Tick steps -------------------------------------------------------------
+
+
+def finish_requests(running: RunningMap, t: int) -> tuple[RunningMap, list[Event]]:
+    """Step 1: release servers whose request finishes at tick t (in server id order)."""
+    events: list[Event] = []
+    still_running: RunningMap = {}
+    for server_id, job in sorted(running.items()):
+        if job.finish_t == t:
+            events.append(make_event(t, EventType.FINISHED, job.request, server_id))
+        else:
+            still_running[server_id] = job
+    
+    return still_running, events
+
+
+def admit_arrivals(
+    arrived: Sequence[SimRequest], t: int, max_server_mem: int
+) -> tuple[list[SimRequest], list[Event]]:
+    """Step 2: record arrivals; return the requests that may enter the queue."""
+    accepted: list[SimRequest] = []
+    events: list[Event] = []
+    for request in arrived:
+        events.append(make_event(t, EventType.ARRIVED, request))
+        reason = rejection_reason(request, max_server_mem)
+        if reason is None:
+            accepted.append(request)
+        else:
+            events.append(make_event(t, EventType.DROPPED, request, reason=reason))
+    return accepted, events
+
+
+def drop_timeouts(
+    queue: Sequence[SimRequest], t: int, max_wait_ticks: int | None
+) -> tuple[list[SimRequest], list[Event]]:
+    """Step 3: drop requests that have waited longer than max_wait_ticks."""
+    if max_wait_ticks is None:
+        return list(queue), []
+
+    events: list[Event] = []
+    waiting: list[SimRequest] = []
+    for request in queue:
+        if t - request.arrival_t > max_wait_ticks:
+            events.append(make_event(t, EventType.DROPPED, request, reason=DropReason.TIMEOUT))
+        else:
+            waiting.append(request)
+
+    return waiting, events
+
+
+def start_requests(
+    queue: Sequence[SimRequest],
+    running: RunningMap,
+    servers: Sequence[SimServer],
+    strategy: Strategy,
+    t: int,
+) -> tuple[list[SimRequest], RunningMap, list[Event]]:
+    """Step 4: start as many queued requests as possible, in FIFO order."""
+    running = running.copy()
+    start_counter: Counter[str] = Counter()  # REQUEST_STARTED count per server in this tick
+    waiting: list[SimRequest] = []
+    events: list[Event] = []
+    for request in queue:
+        candidates = [s for s in servers if can_start(s, request, running, start_counter)]
+        if not candidates:
+            waiting.append(request)
+            continue
+        selected_server = strategy.choose(request, candidates)
+        start_counter[selected_server.id] += 1
+        running[selected_server.id] = RunningJob(request, finish_t=t + selected_server.runtime_for(request))
+        events.append(make_event(t, EventType.STARTED, request, selected_server.id))
+    return waiting, running, events
+
+
+def enforce_queue_limit(
+    queue: Sequence[SimRequest], max_queue_length: int | None, t: int
+) -> tuple[list[SimRequest], list[Event]]:
+    """Step 5: drop the newest waiting requests beyond max_queue_length."""
+    if max_queue_length is None or len(queue) <= max_queue_length:
+        return list(queue), []
+
+    kept: list[SimRequest] = []
+    events: list[Event] = []
+    for position, sim_request in enumerate(queue):
+        if position >= max_queue_length:
+            events.append(make_event(t, EventType.DROPPED, sim_request, reason=DropReason.QUEUE_FULL))
+        else:
+            kept.append(sim_request)
+
+    return kept, events
+
+
+
+def next_tick(t: int, queue: Sequence[SimRequest], running: RunningMap, next_arrival_t: int | None) -> int | None:
+    """Return the next tick to simulate, or None when everything is done.
+
+    - Requests are waiting: go to the next tick (t + 1).
+    - Nothing is waiting: skip the empty ticks and go straight to the next
+      finish or arrival, whichever comes first.
+    """
+    if queue:
+        return t + 1
+
+    upcoming = [job.finish_t for job in running.values()]
+    if next_arrival_t is not None:
+        upcoming.append(next_arrival_t)
+    return min(upcoming, default=None)
+
+
+# --- Helpers ----------------------------------------------------------------
+
+
+def group_by_arrival(requests: Sequence[SimRequest]) -> dict[int, list[SimRequest]]:
+    """Requests grouped by arrival tick, each group in requests.csv order."""
+    ordered = sorted(requests, key=lambda r: (r.arrival_t, r.seq))
+    return {t: list(group) for t, group in groupby(ordered, key=lambda r: r.arrival_t)}
+
+
+def next_arrival(arrival_ticks: Sequence[int], t: int) -> int | None:
+    """First arrival tick after t (arrival_ticks must be sorted)."""
+    for tick in arrival_ticks:
+        if tick > t:
+            return tick
+
+    return None
+
+
+def rejection_reason(request: SimRequest, max_server_mem: int) -> DropReason | None:
+    """Why a request must be dropped on arrival, or None if it may be queued."""
+    if request.work_units <= 0 or request.mem_mb < 0:
+        return DropReason.INVALID
+    if request.mem_mb > max_server_mem:
+        return DropReason.NO_FIT
+    return None
+
+
+def can_start(server: SimServer, request: SimRequest, running: RunningMap, starts: Counter[str]) -> bool:
+    """Whether `server` can start `request` right now."""
+    return (
+        server.id not in running
+        and server.mem_mb >= request.mem_mb
+        and starts[server.id] < server.rate_limit_per_sec
+    )
+
+
+def make_event(
+    t: int,
+    event: EventType,
+    request: SimRequest,
+    server_id: str | None = None,
+    reason: DropReason | None = None,
+) -> Event:
+    """One run.jsonl line. server_id and reason are only included when given."""
+    ev: Event = {"t": t, "event": event, "request_id": request.id}
+    if server_id is not None:
+        ev["server_id"] = server_id
+    if reason is not None:
+        ev["reason"] = reason
+    return ev
+
+
+# --- Metrics ----------------------------------------------------------------
+
+
+def summarize(requests: Sequence[SimRequest], events: Sequence[Event]) -> dict:
     """Summary metrics for a finished run."""
     arrival = {r.id: r.arrival_t for r in requests}
     waits = sorted(e["t"] - arrival[e["request_id"]] for e in events if e["event"] == EventType.STARTED)

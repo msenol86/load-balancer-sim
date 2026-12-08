@@ -113,7 +113,52 @@ Overload handling is configurable: `max_queue_length` (0 = drop instead of queue
   - 40 random scenarios × 6 configurations, each checked with the provided validator.
 - Ran the CLI and the validator manually: `RESULT: VALID`.
 
-**Decision / changes I made:** _TODO: review the code and note anything I changed._
+**Decision / changes I made:** I reviewed the generated code and requested several
+corrections. See entry 5.
+
+---
+
+### 5. Code review: corrections I made to the AI's code
+
+I read the generated engine code file by file. The AI's code worked and passed all tests,
+but it did not follow current Python practice in several places. I asked for these changes:
+
+| What I found | What I asked for | Why |
+|---|---|---|
+| Old `typing` syntax: `Optional[int]`, `List[...]`, `Dict[...]`, `Tuple[...]`, plus `from __future__ import annotations` | `int \| None`, built-in generics (`list[int]`, `dict[...]`), `collections.abc` for `Sequence` / `Iterable` | The project targets Python 3.14; the old aliases are outdated. |
+| Event names and drop reasons as loose string constants | `StrEnum` classes: `EventType` and `DropReason` | Groups related values, catches typos, and makes type hints precise (`event: EventType` instead of `str`). |
+| The temp file for atomic writes was named by hand (`<file>.tmp`) | `tempfile.mkstemp()`, with cleanup on failure | Python's standard library already provides unique temp files; a fixed name can collide, and a failed write left the temp file behind. |
+| The strategy interface was a `typing.Protocol`, so `Fastest`, `BestFit` and `RoundRobin` never declared that they implement it | An abstract base class (`Strategy(ABC)` with an `@abstractmethod`), inherited explicitly by every strategy | The relationship is visible in the code, and Python itself raises `TypeError` if a strategy forgets to implement `choose`. |
+| `simulate()` was one ~100-line function that kept changing shared state (`queue`, `running`, `events`) through a nested `emit` helper | One small function per tick step (`finish_requests`, `admit_arrivals`, `drop_timeouts`, `start_requests`, `enforce_queue_limit`, `next_tick`). Each step returns new values plus its events and never changes its inputs; `simulate()` is a short loop that passes values from step to step. I rejected module-level variables and a stateful class, which would only move the mutation elsewhere. | The tick can be read line by line without tracking hidden state, and each step can be understood and tested on its own. |
+| Input validation written by hand (`validate_server`, manual checks in `load_requests`) | One Pydantic model per entity, with the rules declared in the model (`Field(gt=0)`, validators). The AI suggested keeping the engine free of Pydantic with separate dataclasses; I rejected that to avoid duplicate models. | FastAPI already depends on Pydantic; hand-written validation duplicates what it does better. _Planned for the FastAPI step._ |
+
+I also questioned design choices to make sure I understood them before keeping them:
+- Why `_atomic_write` exists: `open(path, "w")` empties the file first, so a crash or a
+  concurrent reader can see a partial file; writing to a temp file and calling
+  `os.replace` (an atomic rename on the same filesystem) avoids that.
+- Why parameters use `Sequence[...]` instead of `list[...]`: `Sequence` marks the
+  argument as read-only for the function (a type checker flags `.append()` and other
+  changes) and accepts any ordered collection. I kept it as a convention: **parameters
+  that are only read use `Sequence`, return values use concrete types like `list`.**
+  Note that this is checked by the type checker only; Python does not block changes at
+  runtime.
+- Run versioning: the AI pointed out that timestamp-based versions would conflict with
+  the PDF's requirement to version `run.jsonl` *deterministically*. I decided not to
+  version runs and to overwrite `run.jsonl`, which the PDF allows.
+
+**Verification:** After each change: all 10 tests pass, the validator reports
+`RESULT: VALID`, and the regenerated `output/run.jsonl` is byte-for-byte identical to
+the previous one (checked with `git diff`).
+
+For the `simulate()` refactor I also compared the old and new versions directly: 3,500
+random runs (500 scenarios × 7 configurations, including invalid requests, queue limits
+and timeouts). All runs produced the same events. The only difference: when several
+requests are dropped for `queue_full` in the same tick, they are now listed in queue
+order instead of newest first.
+
+**Takeaway:** The AI produced working code quickly, but it defaulted to older idioms and
+hand-written code where the standard library or an existing dependency already solves
+the problem. Reviewing every file myself was necessary, not optional.
 
 ---
 
