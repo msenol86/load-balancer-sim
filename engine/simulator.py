@@ -122,7 +122,7 @@ def drop_timeouts(
     events: list[Event] = []
     waiting: list[SimRequest] = []
     for request in queue:
-        if t - request.arrival_t > max_wait_ticks:
+        if t - request.t > max_wait_ticks:
             events.append(make_event(t, EventType.DROPPED, request, reason=DropReason.TIMEOUT))
         else:
             waiting.append(request)
@@ -194,8 +194,8 @@ def next_tick(t: int, queue: Sequence[SimRequest], running: RunningMap, next_arr
 
 def group_by_arrival(requests: Sequence[SimRequest]) -> dict[int, list[SimRequest]]:
     """Requests grouped by arrival tick, each group in requests.csv order."""
-    ordered = sorted(requests, key=lambda r: (r.arrival_t, r.seq))
-    return {t: list(group) for t, group in groupby(ordered, key=lambda r: r.arrival_t)}
+    ordered = sorted(requests, key=lambda r: (r.t, r.seq))
+    return {t: list(group) for t, group in groupby(ordered, key=lambda r: r.t)}
 
 
 def next_arrival(arrival_ticks: Sequence[int], t: int) -> int | None:
@@ -248,7 +248,7 @@ def make_event(
     reason: DropReason | None = None,
 ) -> Event:
     """One run.jsonl line. server_id and reason are only included when given."""
-    ev: Event = {"t": t, "event": event, "request_id": request.id}
+    ev: Event = {"t": t, "event": event, "request_id": request.request_id}
     if server_id is not None:
         ev["server_id"] = server_id
     if reason is not None:
@@ -261,7 +261,7 @@ def make_event(
 
 def summarize(requests: Sequence[SimRequest], events: Sequence[Event]) -> dict:
     """Summary metrics for a finished run."""
-    arrival = {r.id: r.arrival_t for r in requests}
+    arrival = {r.request_id: r.t for r in requests}
     waits = sorted(e["t"] - arrival[e["request_id"]] for e in events if e["event"] == EventType.STARTED)
 
     def count(event: EventType) -> int:

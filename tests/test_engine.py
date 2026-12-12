@@ -23,7 +23,7 @@ def run_validator(servers, requests, events):
         with (tmp / "requests.csv").open("w", encoding="utf-8", newline="") as f:
             f.write("t,request_id,work_units,mem_mb\n")
             for r in requests:
-                f.write(f"{r.arrival_t},{r.id},{r.work_units},{r.mem_mb}\n")
+                f.write(f"{r.t},{r.request_id},{r.work_units},{r.mem_mb}\n")
         write_run_jsonl(tmp / "run.jsonl", events)
 
         _, v_servers = validate_run.load_servers(tmp / "servers.json")
@@ -34,7 +34,7 @@ def run_validator(servers, requests, events):
 
 
 def req(rid: str, t: int, work: int, mem: int, seq: int) -> SimRequest:
-    return SimRequest(id=rid, arrival_t=t, work_units=work, mem_mb=mem, seq=seq)
+    return SimRequest(request_id=rid, t=t, work_units=work, mem_mb=mem, seq=seq)
 
 
 # --- Sample data ------------------------------------------------------------
@@ -77,7 +77,7 @@ class SampleDataIsDeterministic(SampleDataBaseTestCase):
 
 class OverloadBaseTestCase(unittest.TestCase):
     def setUp(self):
-        self.servers = [SimServer("s1", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1)]
+        self.servers = [SimServer(id="s1", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1)]
 
     @staticmethod
     def dropped(events) -> dict:
@@ -135,8 +135,8 @@ class OverloadNoHeadOfLineBlocking(OverloadBaseTestCase):
 
     def test_small_request_is_not_blocked_by_large_one_ahead(self):
         servers = [
-            SimServer("big", cpu_units_per_tick=10, mem_mb=1024, rate_limit_per_sec=1),
-            SimServer("small", cpu_units_per_tick=10, mem_mb=256, rate_limit_per_sec=1),
+            SimServer(id="big", cpu_units_per_tick=10, mem_mb=1024, rate_limit_per_sec=1),
+            SimServer(id="small", cpu_units_per_tick=10, mem_mb=256, rate_limit_per_sec=1),
         ]
         requests = [
             req("first", 0, 50, 1000, 0),  # takes "big"
@@ -155,8 +155,8 @@ class OverloadNoHeadOfLineBlocking(OverloadBaseTestCase):
 class DrainingServerBaseTestCase(unittest.TestCase):
     def setUp(self):
         self.servers = [
-            SimServer("active", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1),
-            SimServer("draining", cpu_units_per_tick=10, mem_mb=2048, rate_limit_per_sec=0),
+            SimServer(id="active", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1),
+            SimServer(id="draining", cpu_units_per_tick=10, mem_mb=2048, rate_limit_per_sec=0),
         ]
 
 
@@ -209,7 +209,7 @@ class RandomizedValidatorTest(unittest.TestCase):
         for scenario in range(40):
             servers = [
                 SimServer(
-                    f"s{i}",
+                    id=f"s{i}",
                     cpu_units_per_tick=rng.randint(1, 20),
                     mem_mb=rng.choice([256, 512, 1024, 2048]),
                     rate_limit_per_sec=rng.randint(1, 3),

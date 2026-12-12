@@ -9,7 +9,7 @@ server id, so the choice is deterministic.
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-from .models import SimRequest, SimServer
+from .models import SimRequest, SimServer, StrategyName
 
 
 class Strategy(ABC):
@@ -56,14 +56,14 @@ class RoundRobin(Strategy):
         raise ValueError("RoundRobin.choose called without candidates")
 
 
-STRATEGIES = ("fastest", "best_fit", "round_robin")
+STRATEGIES = [strategy.value for strategy in StrategyName]  # for the CLI's --strategy choices
 
 
-def make_strategy(name: str, servers: Sequence[SimServer]) -> Strategy:
-    if name == "fastest":
+def make_strategy(name: StrategyName, servers: Sequence[SimServer]) -> Strategy:
+    if name == StrategyName.FASTEST:
         return Fastest()
-    if name == "best_fit":
+    if name == StrategyName.BEST_FIT:
         return BestFit()
-    if name == "round_robin":
+    if name == StrategyName.ROUND_ROBIN:
         return RoundRobin(servers)
     raise ValueError(f"Unknown strategy '{name}'. Available: {', '.join(STRATEGIES)}")
