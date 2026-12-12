@@ -1,0 +1,25 @@
+# Start everything with:  docker compose up --build
+# Then open http://localhost:8080  (API docs: http://localhost:8080/api/docs)
+
+services:
+  backend:
+    build: .
+    volumes:
+      # The API reads and changes these files. Mounting the project folders keeps every change
+      # (servers.json) and every simulation result (run.jsonl) visible on the host.
+      - ./data:/app/data
+      - ./output:/app/output
+    healthcheck:
+      # The slim Python image has no curl, so the check uses Python itself
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy

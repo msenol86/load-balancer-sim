@@ -1,0 +1,3 @@
+# The image installs its own packages (npm ci) and builds its own dist/
+node_modules
+dist

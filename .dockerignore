@@ -1,0 +1,9 @@
+# Keep the backend image small: only what the Dockerfile copies is needed.
+.git
+.venv
+.ruff_cache
+**/__pycache__
+**/*.pyc
+frontend
+tests
+output
