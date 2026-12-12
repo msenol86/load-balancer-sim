@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse
 
 from api.schemas import HealthResponse, SimulationSummary, UpdateSimServer
 from engine import (
+    SimRequest,
     SimServer,
     SimulationConfig,
     load_requests,
@@ -129,6 +130,12 @@ def reset_servers(servers_file: Annotated[Path, Depends(get_servers_file)]) -> l
         default_servers = load_servers(DEFAULT_SERVERS_FILE)
         save_servers(servers_file, default_servers)
     return default_servers
+
+
+@router.get("/requests")
+def list_requests(requests_file: Annotated[Path, Depends(get_requests_file)]) -> list[SimRequest]:
+    """All requests in requests.csv, in file order. Read only: the API never changes this file."""
+    return load_requests(requests_file)
 
 
 @router.post("/simulations")

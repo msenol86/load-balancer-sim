@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api, LATEST_RUN_URL } from './api.js'
+import RequestsDialog from './RequestsDialog.jsx'
 
 // Same names as StrategyName in engine/models.py
 const STRATEGIES = ['fastest', 'best_fit', 'round_robin']
@@ -51,6 +52,9 @@ export default function SimulationPanel() {
   return (
     <section>
       <h2>Simulation</h2>
+      <p>
+        Input: requests.csv <RequestsDialog />
+      </p>
       <form onSubmit={runSimulation} className="row">
         <label>
           Strategy{' '}

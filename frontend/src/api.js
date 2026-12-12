@@ -35,6 +35,7 @@ export const api = {
   updateServer: (id, settings) => request('PUT', `/servers/${encodeURIComponent(id)}`, settings),
   deleteServer: (id) => request('DELETE', `/servers/${encodeURIComponent(id)}`),
   resetServers: () => request('POST', '/servers/reset'),
+  listRequests: () => request('GET', '/requests'),
   runSimulation: (config) => request('POST', '/simulations', config),
 }
 

@@ -188,6 +188,26 @@ class ResetServers(ServersBaseTestCase):
         self.assertEqual(load_servers(self.servers_file), default_servers)
 
 
+# --- /requests --------------------------------------------------------------
+
+
+class ListRequestsTest(unittest.TestCase):
+    requests_file = PROJECT_ROOT / "data" / "requests.csv"
+
+    def setUp(self):
+        app.dependency_overrides[get_requests_file] = lambda: self.requests_file
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def test_returns_all_requests_in_file_order(self):
+        response = self.client.get("/api/requests")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([request["request_id"] for request in response.json()], ["r1", "r2", "r3", "r4"])
+        self.assertEqual(response.json()[0], {"request_id": "r1", "t": 0, "work_units": 20, "mem_mb": 200, "seq": 0})
+
+
 # --- /simulations -----------------------------------------------------------
 
 
