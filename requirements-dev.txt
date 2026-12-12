@@ -1,0 +1,3 @@
+# Everything the app needs, plus tools only used for development and tests.
+-r requirements.txt
+httpx==0.29.0  # needed by FastAPI's TestClient
