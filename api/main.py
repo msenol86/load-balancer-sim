@@ -11,9 +11,19 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.responses import FileResponse
 
-from api.schemas import HealthResponse, UpdateSimServer
-from engine import SimServer, load_servers, save_servers
+from api.schemas import HealthResponse, SimulationSummary, UpdateSimServer
+from engine import (
+    SimServer,
+    SimulationConfig,
+    load_requests,
+    load_servers,
+    save_servers,
+    simulate,
+    summarize,
+    write_run_jsonl,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -22,6 +32,10 @@ SERVERS_FILE = Path(os.environ.get("SERVERS_FILE", PROJECT_ROOT / "data" / "serv
 
 # The company's original server list. The API only reads it: POST /servers/reset copies it into SERVERS_FILE.
 DEFAULT_SERVERS_FILE = PROJECT_ROOT / "data" / "servers-default.json"
+
+# Simulation input and output. Environment variables override them (used by Docker).
+REQUESTS_FILE = Path(os.environ.get("REQUESTS_FILE", PROJECT_ROOT / "data" / "requests.csv"))
+RUN_FILE = Path(os.environ.get("RUN_FILE", PROJECT_ROOT / "output" / "run.jsonl"))
 
 app = FastAPI(title="Load Balancer Simulation API")
 
@@ -33,6 +47,16 @@ servers_file_lock = threading.Lock()
 def get_servers_file() -> Path:
     """Path of servers.json. A dependency, so tests can point it at a temporary file."""
     return SERVERS_FILE
+
+
+def get_requests_file() -> Path:
+    """Path of requests.csv. A dependency, so tests can point it at a temporary file."""
+    return REQUESTS_FILE
+
+
+def get_run_file() -> Path:
+    """Where run.jsonl is written. A dependency, so tests can point it at a temporary file."""
+    return RUN_FILE
 
 
 @app.get("/health")
@@ -101,3 +125,39 @@ def reset_servers(servers_file: Annotated[Path, Depends(get_servers_file)]) -> l
         default_servers = load_servers(DEFAULT_SERVERS_FILE)
         save_servers(servers_file, default_servers)
     return default_servers
+
+
+@app.post("/simulations")
+def run_simulation(
+    servers_file: Annotated[Path, Depends(get_servers_file)],
+    requests_file: Annotated[Path, Depends(get_requests_file)],
+    run_file: Annotated[Path, Depends(get_run_file)],
+    config: SimulationConfig = SimulationConfig(),
+) -> SimulationSummary:
+    """Run the simulation with the current servers and requests.csv, write run.jsonl and return a summary.
+
+    The body is optional: without one, the default config is used. Running again with the same
+    servers, requests and config overwrites run.jsonl with identical content.
+    """
+    with servers_file_lock:
+        servers = load_servers(servers_file)
+    if not servers:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No servers configured: add a server or reset the servers first",
+        )
+    requests = load_requests(requests_file)
+    events = simulate(servers, requests, config)
+    write_run_jsonl(run_file, events)
+    return SimulationSummary(**summarize(requests, events))
+
+
+@app.get("/simulations/latest", response_class=FileResponse)
+def get_latest_run(run_file: Annotated[Path, Depends(get_run_file)]) -> FileResponse:
+    """The run.jsonl of the latest simulation, as a file (one JSON event per line)."""
+    if not run_file.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No simulation has been run yet: call POST /simulations first",
+        )
+    return FileResponse(run_file, media_type="application/x-ndjson", filename="run.jsonl")

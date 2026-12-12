@@ -1,13 +1,14 @@
 """API tests. Run with:  python -m unittest discover -s tests -v"""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from api.main import DEFAULT_SERVERS_FILE, app, get_servers_file
-from engine import SimServer
+from api.main import DEFAULT_SERVERS_FILE, PROJECT_ROOT, app, get_requests_file, get_run_file, get_servers_file
+from engine import SimServer, load_requests, simulate
 from engine.loader import load_servers, save_servers
 
 
@@ -185,6 +186,118 @@ class ResetServers(ServersBaseTestCase):
         default_servers = load_servers(DEFAULT_SERVERS_FILE)
         self.assertEqual(response.json(), [server.model_dump() for server in default_servers])
         self.assertEqual(load_servers(self.servers_file), default_servers)
+
+
+# --- /simulations -----------------------------------------------------------
+
+
+class SimulationBaseTestCase(unittest.TestCase):
+    """Runs simulations on the company's default servers and requests.csv.
+
+    servers.json and run.jsonl are temporary files. requests.csv is the real one: the API only reads it.
+    """
+
+    servers = load_servers(DEFAULT_SERVERS_FILE)
+    requests_file = PROJECT_ROOT / "data" / "requests.csv"
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.servers_file = Path(self.tmp_dir.name) / "servers.json"
+        self.run_file = Path(self.tmp_dir.name) / "output" / "run.jsonl"
+        save_servers(self.servers_file, self.servers)
+        app.dependency_overrides[get_servers_file] = lambda: self.servers_file
+        app.dependency_overrides[get_requests_file] = lambda: self.requests_file
+        app.dependency_overrides[get_run_file] = lambda: self.run_file
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        self.tmp_dir.cleanup()
+
+    def run_file_events(self) -> list[dict]:
+        return [json.loads(line) for line in self.run_file.read_text(encoding="utf-8").splitlines()]
+
+
+class RunSimulation(SimulationBaseTestCase):
+    def test_writes_run_jsonl_and_returns_summary(self):
+        response = self.client.post("/simulations")  # no body: default config
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "total_requests": 4,
+                "started": 4,
+                "finished": 4,
+                "dropped": 0,
+                "avg_wait_ticks": 0.25,
+                "p50_wait_ticks": 0,
+                "p95_wait_ticks": 1,
+                "max_wait_ticks": 1,
+                "makespan_ticks": 4,
+            },
+        )
+        expected_events = simulate(self.servers, load_requests(self.requests_file))
+        self.assertEqual(self.run_file_events(), expected_events)
+
+
+class RunSimulationTwice(SimulationBaseTestCase):
+    def test_rerun_writes_identical_run_jsonl(self):
+        self.client.post("/simulations")
+        first_run = self.run_file.read_bytes()
+        self.client.post("/simulations")
+        self.assertEqual(self.run_file.read_bytes(), first_run)
+
+
+class RunSimulationWithConfig(SimulationBaseTestCase):
+    def test_config_from_body_is_used(self):
+        # With no queue, r3 (arrives at tick 1 while both servers are busy) is dropped
+        response = self.client.post("/simulations", json={"strategy": "round_robin", "max_queue_length": 0})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["dropped"], 1)
+        drops = [e for e in self.run_file_events() if e["event"] == "REQUEST_DROPPED"]
+        self.assertEqual(drops, [{"t": 1, "event": "REQUEST_DROPPED", "request_id": "r3", "reason": "queue_full"}])
+
+
+class RunSimulationUsesCurrentServers(SimulationBaseTestCase):
+    def test_server_changes_affect_the_next_run(self):
+        self.client.delete("/servers/s2")
+        self.client.post("/simulations")
+        used_servers = {e["server_id"] for e in self.run_file_events() if e["event"] == "REQUEST_STARTED"}
+        self.assertEqual(used_servers, {"s1"})
+
+
+class RunSimulationInvalidConfig(SimulationBaseTestCase):
+    def test_returns_422_and_writes_nothing(self):
+        response = self.client.post("/simulations", json={"strategy": "nope"})
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(self.run_file.exists())
+
+
+class RunSimulationNoServers(SimulationBaseTestCase):
+    servers = []
+
+    def test_returns_400_and_writes_nothing(self):
+        response = self.client.post("/simulations")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"detail": "No servers configured: add a server or reset the servers first"})
+        self.assertFalse(self.run_file.exists())
+
+
+class GetLatestRun(SimulationBaseTestCase):
+    def test_returns_the_run_jsonl_file(self):
+        self.client.post("/simulations")
+        response = self.client.get("/simulations/latest")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, self.run_file.read_bytes())
+        self.assertTrue(response.headers["content-type"].startswith("application/x-ndjson"))
+        self.assertIn('filename="run.jsonl"', response.headers["content-disposition"])
+
+
+class GetLatestRunBeforeAnyRun(SimulationBaseTestCase):
+    def test_returns_404(self):
+        response = self.client.get("/simulations/latest")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "No simulation has been run yet: call POST /simulations first"})
 
 
 if __name__ == "__main__":
