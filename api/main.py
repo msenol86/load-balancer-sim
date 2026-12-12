@@ -8,17 +8,20 @@ Interactive docs: http://127.0.0.1:8000/docs
 import os
 import threading
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, status
-from pydantic import BaseModel
 
+from api.schemas import HealthResponse, UpdateSimServer
 from engine import SimServer, load_servers, save_servers
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Where the server list is stored. The SERVERS_FILE environment variable overrides it (used by Docker).
 SERVERS_FILE = Path(os.environ.get("SERVERS_FILE", PROJECT_ROOT / "data" / "servers.json"))
+
+# The company's original server list. The API only reads it: POST /servers/reset copies it into SERVERS_FILE.
+DEFAULT_SERVERS_FILE = PROJECT_ROOT / "data" / "servers-default.json"
 
 app = FastAPI(title="Load Balancer Simulation API")
 
@@ -30,10 +33,6 @@ servers_file_lock = threading.Lock()
 def get_servers_file() -> Path:
     """Path of servers.json. A dependency, so tests can point it at a temporary file."""
     return SERVERS_FILE
-
-
-class HealthResponse(BaseModel):
-    status: Literal["ok"]
 
 
 @app.get("/health")
@@ -60,3 +59,45 @@ def create_server(server: SimServer, servers_file: Annotated[Path, Depends(get_s
             )
         save_servers(servers_file, [*servers, server])
     return server
+
+
+@app.put("/servers/{server_id}")
+def update_server(
+    server_id: str, settings: UpdateSimServer, servers_file: Annotated[Path, Depends(get_servers_file)]
+) -> SimServer:
+    """Replace a server's settings. The id comes from the URL and cannot change."""
+    server = SimServer(id=server_id, **settings.model_dump())
+    with servers_file_lock:
+        servers = load_servers(servers_file)
+        if not any(existing.id == server_id for existing in servers):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Server '{server_id}' not found",
+            )
+        # Keep the server at the same position in the list
+        updated_servers = [server if existing.id == server_id else existing for existing in servers]
+        save_servers(servers_file, updated_servers)
+    return server
+
+
+@app.delete("/servers/{server_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_server(server_id: str, servers_file: Annotated[Path, Depends(get_servers_file)]) -> None:
+    """Remove a server. Returns 404 if it does not exist."""
+    with servers_file_lock:
+        servers = load_servers(servers_file)
+        if not any(existing.id == server_id for existing in servers):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Server '{server_id}' not found",
+            )
+        remaining_servers = [existing for existing in servers if existing.id != server_id]
+        save_servers(servers_file, remaining_servers)
+
+
+@app.post("/servers/reset")
+def reset_servers(servers_file: Annotated[Path, Depends(get_servers_file)]) -> list[SimServer]:
+    """Overwrite servers.json with the default servers from servers-default.json."""
+    with servers_file_lock:
+        default_servers = load_servers(DEFAULT_SERVERS_FILE)
+        save_servers(servers_file, default_servers)
+    return default_servers

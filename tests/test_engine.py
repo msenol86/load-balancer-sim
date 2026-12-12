@@ -41,7 +41,9 @@ def req(rid: str, t: int, work: int, mem: int, seq: int) -> SimRequest:
 
 class SampleDataBaseTestCase(unittest.TestCase):
     def setUp(self):
-        self.servers = load_servers(DATA / "servers.json")
+        # servers-default.json is the company's original file. The API never changes it,
+        # unlike data/servers.json, so these tests always get the same input.
+        self.servers = load_servers(DATA / "servers-default.json")
         self.requests = load_requests(DATA / "requests.csv")
 
 
