@@ -1,6 +1,6 @@
-"""Engine tests. Run with:  python -m unittest discover -s tests -v"""
+"""Engine tests. Run with:  python -m unittest discover -s tests -v
+"""
 
-import importlib.util
 import json
 import random
 import tempfile
@@ -9,13 +9,10 @@ from pathlib import Path
 
 from engine import SimRequest, SimServer, SimulationConfig, load_requests, load_servers, simulate, write_run_jsonl
 from engine.loader import save_servers
+from tools import validate_run
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-
-_spec = importlib.util.spec_from_file_location("validate_run", ROOT / "tools" / "validate_run.py")
-validate_run = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(validate_run)
 
 
 def run_validator(servers, requests, events):
@@ -36,28 +33,30 @@ def run_validator(servers, requests, events):
         return ok, [i.msg for i in issues if i.level == "ERROR"]
 
 
-def req(rid, t, work, mem, seq):
+def req(rid: str, t: int, work: int, mem: int, seq: int) -> SimRequest:
     return SimRequest(id=rid, arrival_t=t, work_units=work, mem_mb=mem, seq=seq)
 
 
-def dropped(events):
-    return {e["request_id"]: e["reason"] for e in events if e["event"] == "REQUEST_DROPPED"}
+# --- Sample data ------------------------------------------------------------
 
 
-class SampleDataTest(unittest.TestCase):
+class SampleDataBaseTestCase(unittest.TestCase):
     def setUp(self):
         self.servers = load_servers(DATA / "servers.json")
         self.requests = load_requests(DATA / "requests.csv")
 
+
+class SampleDataMatchesProvidedSample(SampleDataBaseTestCase):
     def test_matches_provided_sample_run(self):
         events = simulate(self.servers, self.requests)
         sample = ROOT.parent / "load-balancer-test-data" / "run.jsonl"
         if not sample.exists():
             self.skipTest("provided sample run.jsonl not found")
         expected = [json.loads(line) for line in sample.read_text(encoding="utf-8").splitlines() if line.strip()]
-        key = lambda e: json.dumps(e, sort_keys=True)
-        self.assertEqual(sorted(map(key, events)), sorted(map(key, expected)))
+        self.assertCountEqual(events, expected)  # same events, order ignored
 
+
+class SampleDataPassesValidator(SampleDataBaseTestCase):
     def test_passes_validator_with_every_strategy(self):
         for strategy in ("fastest", "best_fit", "round_robin"):
             with self.subTest(strategy=strategy):
@@ -65,41 +64,74 @@ class SampleDataTest(unittest.TestCase):
                 ok, errors = run_validator(self.servers, self.requests, events)
                 self.assertTrue(ok, errors)
 
+
+class SampleDataIsDeterministic(SampleDataBaseTestCase):
     def test_deterministic(self):
         first = simulate(self.servers, self.requests)
         for _ in range(5):
             self.assertEqual(simulate(self.servers, self.requests), first)
 
 
-class OverloadTest(unittest.TestCase):
-    servers = [SimServer("s1", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1)]
+# --- Overload handling ------------------------------------------------------
 
+
+class OverloadBaseTestCase(unittest.TestCase):
+    def setUp(self):
+        self.servers = [SimServer("s1", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1)]
+
+    @staticmethod
+    def dropped(events) -> dict:
+        """request_id -> drop reason, for every REQUEST_DROPPED event."""
+        return {e["request_id"]: e["reason"] for e in events if e["event"] == "REQUEST_DROPPED"}
+
+
+class OverloadDropsTooLargeRequest(OverloadBaseTestCase):
     def test_request_too_large_for_every_server_is_dropped(self):
         events = simulate(self.servers, [req("big", 0, 10, 4096, 0)])
-        self.assertEqual(dropped(events), {"big": "no_server_fits"})
+        self.assertEqual(self.dropped(events), {"big": "no_server_fits"})
 
+
+class OverloadDropsInvalidRequest(OverloadBaseTestCase):
     def test_invalid_request_is_dropped(self):
         events = simulate(self.servers, [req("zero", 0, 0, 100, 0)])
-        self.assertEqual(dropped(events), {"zero": "invalid_request"})
+        self.assertEqual(self.dropped(events), {"zero": "invalid_request"})
+
+
+class OverloadQueueFullDropsNewest(OverloadBaseTestCase):
+    MAX_QUEUE_LENGTH = 1
 
     def test_queue_full_drops_newest(self):
         requests = [req(f"r{i}", 0, 10, 100, i) for i in range(4)]
-        events = simulate(self.servers, requests, SimulationConfig(max_queue_length=1))
+        events = simulate(self.servers, requests, SimulationConfig(max_queue_length=self.MAX_QUEUE_LENGTH))
         # r0 starts, r1 waits, r2 and r3 don't fit in the queue
-        self.assertEqual(dropped(events), {"r2": "queue_full", "r3": "queue_full"})
+        self.assertEqual(self.dropped(events), {"r2": "queue_full", "r3": "queue_full"})
+
+
+class OverloadZeroQueueDropsInsteadOfWaiting(OverloadBaseTestCase):
+    MAX_QUEUE_LENGTH = 0
 
     def test_zero_queue_means_drop_instead_of_wait(self):
         requests = [req("a", 0, 10, 100, 0), req("b", 0, 10, 100, 1)]
-        events = simulate(self.servers, requests, SimulationConfig(max_queue_length=0))
-        self.assertEqual(dropped(events), {"b": "queue_full"})
+        events = simulate(self.servers, requests, SimulationConfig(max_queue_length=self.MAX_QUEUE_LENGTH))
+        self.assertEqual(self.dropped(events), {"b": "queue_full"})
+
+
+class OverloadTimeout(OverloadBaseTestCase):
+    MAX_WAIT_TICKS = 3
+    # "waits" arrives at tick 0 and is dropped once it has waited MORE than MAX_WAIT_TICKS
+    EXPECTED_DROP_TICK = MAX_WAIT_TICKS + 1
 
     def test_timeout(self):
         requests = [req("long", 0, 100, 100, 0), req("waits", 0, 10, 100, 1)]
-        events = simulate(self.servers, requests, SimulationConfig(max_wait_ticks=3))
-        # "long" holds s1 for 10 ticks; "waits" is dropped once it has waited more than 3 ticks
-        self.assertEqual(dropped(events), {"waits": "timeout"})
+        events = simulate(self.servers, requests, SimulationConfig(max_wait_ticks=self.MAX_WAIT_TICKS))
+        # "long" holds s1 for 10 ticks, so "waits" can never start in time
+        self.assertEqual(self.dropped(events), {"waits": "timeout"})
         drop = next(e for e in events if e["event"] == "REQUEST_DROPPED")
-        self.assertEqual(drop["t"], 4)
+        self.assertEqual(drop["t"], self.EXPECTED_DROP_TICK)
+
+
+class OverloadNoHeadOfLineBlocking(OverloadBaseTestCase):
+    EXPECTED_START_TICK = 0  # "tiny" starts the moment it arrives
 
     def test_small_request_is_not_blocked_by_large_one_ahead(self):
         servers = [
@@ -107,13 +139,17 @@ class OverloadTest(unittest.TestCase):
             SimServer("small", cpu_units_per_tick=10, mem_mb=256, rate_limit_per_sec=1),
         ]
         requests = [
-            req("first", 0, 50, 1000, 0),   # takes "big"
-            req("large", 0, 10, 1000, 1),   # must wait for "big"
-            req("tiny", 0, 10, 100, 2),     # can use "small" right away
+            req("first", 0, 50, 1000, 0),  # takes "big"
+            req("large", 0, 10, 1000, 1),  # must wait for "big"
+            req("tiny", 0, 10, 100, 2),  # can use "small" right away
         ]
         events = simulate(servers, requests)
         tiny_start = next(e for e in events if e["event"] == "REQUEST_STARTED" and e["request_id"] == "tiny")
-        self.assertEqual((tiny_start["t"], tiny_start["server_id"]), (0, "small"))
+        self.assertEqual(tiny_start["t"], self.EXPECTED_START_TICK)
+        self.assertEqual(tiny_start["server_id"], "small")
+
+
+# --- Randomized scenarios ---------------------------------------------------
 
 
 class RandomizedValidatorTest(unittest.TestCase):
