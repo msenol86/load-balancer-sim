@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 class RunningJob(NamedTuple):
     """A request currently running on a server."""
+
     request: SimRequest
     finish_t: int  # tick at which it finishes
 
@@ -92,7 +93,7 @@ def finish_requests(running: RunningMap, t: int) -> tuple[RunningMap, list[Event
             events.append(make_event(t, EventType.FINISHED, job.request, server_id))
         else:
             still_running[server_id] = job
-    
+
     return still_running, events
 
 
@@ -172,7 +173,6 @@ def enforce_queue_limit(
     return kept, events
 
 
-
 def next_tick(t: int, queue: Sequence[SimRequest], running: RunningMap, next_arrival_t: int | None) -> int | None:
     """Return the next tick to simulate, or None when everything is done.
 
@@ -234,9 +234,7 @@ def warn_about_draining_servers(servers: Sequence[SimServer]) -> None:
 def can_start(server: SimServer, request: SimRequest, running: RunningMap, starts: Counter[str]) -> bool:
     """Whether `server` can start `request` right now."""
     return (
-        server.id not in running
-        and server.mem_mb >= request.mem_mb
-        and starts[server.id] < server.rate_limit_per_sec
+        server.id not in running and server.mem_mb >= request.mem_mb and starts[server.id] < server.rate_limit_per_sec
     )
 
 

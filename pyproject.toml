@@ -1,0 +1,19 @@
+# Settings for the formatting and linting tools. Line length is 120 for all of them.
+# tools/validate_run.py is the company's file, so it is never reformatted or linted.
+
+[tool.black]
+line-length = 120
+extend-exclude = "tools/validate_run\\.py"
+
+[tool.isort]
+profile = "black"  # sort imports in a way black agrees with
+line_length = 120
+extend_skip_glob = ["*/tools/validate_run.py", "tools/validate_run.py"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["tools/validate_run.py"]
+
+[tool.ruff.lint]
+# E/W: pycodestyle errors and warnings (E501 = line longer than 120), F: pyflakes (unused imports, undefined names)
+select = ["E", "W", "F"]

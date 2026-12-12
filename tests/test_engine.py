@@ -1,5 +1,4 @@
-"""Engine tests. Run with:  python -m unittest discover -s tests -v
-"""
+"""Engine tests. Run with:  python -m unittest discover -s tests -v"""
 
 import json
 import random
@@ -176,7 +175,6 @@ class DrainingServerOnlyFitIsDropped(DrainingServerBaseTestCase):
         events = simulate(self.servers, [req("big", 0, 10, 1024, 0)])
         drops = {e["request_id"]: e["reason"] for e in events if e["event"] == "REQUEST_DROPPED"}
         self.assertEqual(drops, {"big": "no_server_fits"})
-
 
 
 class DrainingServerCanBeLoaded(DrainingServerBaseTestCase):

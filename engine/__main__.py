@@ -14,7 +14,7 @@ from . import STRATEGIES, SimulationConfig, load_requests, load_servers, simulat
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    ap =argparse.ArgumentParser(description="Run the load balancer simulation.")
+    ap = argparse.ArgumentParser(description="Run the load balancer simulation.")
     ap.add_argument("--servers", default="data/servers.json")
     ap.add_argument("--requests", default="data/requests.csv")
     ap.add_argument("--out", default="output/run.jsonl")
