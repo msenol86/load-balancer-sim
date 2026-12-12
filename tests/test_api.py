@@ -15,7 +15,7 @@ from engine.loader import load_servers, save_servers
 class HealthEndpointTest(unittest.TestCase):
     def test_health_returns_ok(self):
         client = TestClient(app)
-        response = client.get("/health")
+        response = client.get("/api/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
@@ -45,7 +45,7 @@ class ServersBaseTestCase(unittest.TestCase):
 
 class ListServers(ServersBaseTestCase):
     def test_returns_all_servers_in_file_order(self):
-        response = self.client.get("/servers")
+        response = self.client.get("/api/servers")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
@@ -60,7 +60,7 @@ class ListServersEmpty(ServersBaseTestCase):
     servers = []
 
     def test_returns_empty_list_when_file_has_no_servers(self):
-        response = self.client.get("/servers")
+        response = self.client.get("/api/servers")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [])
 
@@ -69,7 +69,7 @@ class CreateServer(ServersBaseTestCase):
     NEW_SERVER = {"id": "s3", "cpu_units_per_tick": 8, "mem_mb": 2048, "rate_limit_per_sec": 3}
 
     def test_creates_server_and_saves_it(self):
-        response = self.client.post("/servers", json=self.NEW_SERVER)
+        response = self.client.post("/api/servers", json=self.NEW_SERVER)
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json(), self.NEW_SERVER)
         saved_ids = [server.id for server in load_servers(self.servers_file)]
@@ -79,7 +79,7 @@ class CreateServer(ServersBaseTestCase):
 class CreateServerDraining(ServersBaseTestCase):
     def test_accepts_rate_limit_zero(self):
         draining = {"id": "s3", "cpu_units_per_tick": 8, "mem_mb": 2048, "rate_limit_per_sec": 0}
-        response = self.client.post("/servers", json=draining)
+        response = self.client.post("/api/servers", json=draining)
         self.assertEqual(response.status_code, 201)
 
 
@@ -87,7 +87,7 @@ class CreateServerDuplicateId(ServersBaseTestCase):
     def test_returns_409_and_leaves_file_unchanged(self):
         file_before = self.servers_file.read_text(encoding="utf-8")
         duplicate = {"id": "s1", "cpu_units_per_tick": 1, "mem_mb": 1, "rate_limit_per_sec": 1}
-        response = self.client.post("/servers", json=duplicate)
+        response = self.client.post("/api/servers", json=duplicate)
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json(), {"detail": "Server 's1' already exists"})
         self.assertEqual(self.servers_file.read_text(encoding="utf-8"), file_before)
@@ -97,7 +97,7 @@ class CreateServerInvalid(ServersBaseTestCase):
     def test_returns_422_for_each_broken_rule_and_leaves_file_unchanged(self):
         file_before = self.servers_file.read_text(encoding="utf-8")
         invalid = {"id": "", "cpu_units_per_tick": 0, "mem_mb": 512, "rate_limit_per_sec": -1}
-        response = self.client.post("/servers", json=invalid)
+        response = self.client.post("/api/servers", json=invalid)
         self.assertEqual(response.status_code, 422)
         broken_fields = sorted(error["loc"][-1] for error in response.json()["detail"])
         self.assertEqual(broken_fields, ["cpu_units_per_tick", "id", "rate_limit_per_sec"])
@@ -108,7 +108,7 @@ class UpdateServer(ServersBaseTestCase):
     NEW_SETTINGS = {"cpu_units_per_tick": 20, "mem_mb": 4096, "rate_limit_per_sec": 0}
 
     def test_updates_server_and_keeps_its_position(self):
-        response = self.client.put("/servers/s1", json=self.NEW_SETTINGS)
+        response = self.client.put("/api/servers/s1", json=self.NEW_SETTINGS)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"id": "s1", **self.NEW_SETTINGS})
         saved = load_servers(self.servers_file)
@@ -121,7 +121,7 @@ class UpdateServerNotFound(ServersBaseTestCase):
     def test_returns_404_and_leaves_file_unchanged(self):
         file_before = self.servers_file.read_text(encoding="utf-8")
         settings = {"cpu_units_per_tick": 1, "mem_mb": 1, "rate_limit_per_sec": 1}
-        response = self.client.put("/servers/s9", json=settings)
+        response = self.client.put("/api/servers/s9", json=settings)
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json(), {"detail": "Server 's9' not found"})
         self.assertEqual(self.servers_file.read_text(encoding="utf-8"), file_before)
@@ -131,7 +131,7 @@ class UpdateServerIgnoresIdInBody(ServersBaseTestCase):
     def test_id_always_comes_from_the_url(self):
         # An "id" field in the body is not part of UpdateSimServer, so Pydantic ignores it
         settings_with_id = {"id": "s9", "cpu_units_per_tick": 1, "mem_mb": 1, "rate_limit_per_sec": 1}
-        response = self.client.put("/servers/s1", json=settings_with_id)
+        response = self.client.put("/api/servers/s1", json=settings_with_id)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["id"], "s1")
         self.assertEqual([server.id for server in load_servers(self.servers_file)], ["s1", "s2"])
@@ -141,14 +141,14 @@ class UpdateServerInvalid(ServersBaseTestCase):
     def test_returns_422_and_leaves_file_unchanged(self):
         file_before = self.servers_file.read_text(encoding="utf-8")
         invalid = {"cpu_units_per_tick": 0, "mem_mb": 512, "rate_limit_per_sec": 1}
-        response = self.client.put("/servers/s1", json=invalid)
+        response = self.client.put("/api/servers/s1", json=invalid)
         self.assertEqual(response.status_code, 422)
         self.assertEqual(self.servers_file.read_text(encoding="utf-8"), file_before)
 
 
 class DeleteServer(ServersBaseTestCase):
     def test_deletes_server_and_keeps_the_others(self):
-        response = self.client.delete("/servers/s1")
+        response = self.client.delete("/api/servers/s1")
         self.assertEqual(response.status_code, 204)
         self.assertEqual(response.content, b"")
         self.assertEqual(load_servers(self.servers_file), [self.servers[1]])
@@ -156,15 +156,15 @@ class DeleteServer(ServersBaseTestCase):
 
 class DeleteLastServer(ServersBaseTestCase):
     def test_deleting_every_server_leaves_an_empty_list(self):
-        self.client.delete("/servers/s1")
-        self.client.delete("/servers/s2")
-        self.assertEqual(self.client.get("/servers").json(), [])
+        self.client.delete("/api/servers/s1")
+        self.client.delete("/api/servers/s2")
+        self.assertEqual(self.client.get("/api/servers").json(), [])
 
 
 class DeleteServerNotFound(ServersBaseTestCase):
     def test_returns_404_and_leaves_file_unchanged(self):
         file_before = self.servers_file.read_text(encoding="utf-8")
-        response = self.client.delete("/servers/s9")
+        response = self.client.delete("/api/servers/s9")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json(), {"detail": "Server 's9' not found"})
         self.assertEqual(self.servers_file.read_text(encoding="utf-8"), file_before)
@@ -175,13 +175,13 @@ class ResetServers(ServersBaseTestCase):
 
     def test_creates_and_resets_default_servers(self):
         # Add a server first, so the file differs from the defaults
-        response = self.client.post("/servers", json=self.NEW_SERVER)
+        response = self.client.post("/api/servers", json=self.NEW_SERVER)
         self.assertEqual(response.status_code, 201)
         saved_ids = [server.id for server in load_servers(self.servers_file)]
         self.assertEqual(saved_ids, ["s1", "s2", "s3"])
 
         # Reset: the file must contain exactly the default servers again
-        response = self.client.post("/servers/reset")
+        response = self.client.post("/api/servers/reset")
         self.assertEqual(response.status_code, 200)
         default_servers = load_servers(DEFAULT_SERVERS_FILE)
         self.assertEqual(response.json(), [server.model_dump() for server in default_servers])
@@ -220,7 +220,7 @@ class SimulationBaseTestCase(unittest.TestCase):
 
 class RunSimulation(SimulationBaseTestCase):
     def test_writes_run_jsonl_and_returns_summary(self):
-        response = self.client.post("/simulations")  # no body: default config
+        response = self.client.post("/api/simulations")  # no body: default config
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
@@ -242,16 +242,16 @@ class RunSimulation(SimulationBaseTestCase):
 
 class RunSimulationTwice(SimulationBaseTestCase):
     def test_rerun_writes_identical_run_jsonl(self):
-        self.client.post("/simulations")
+        self.client.post("/api/simulations")
         first_run = self.run_file.read_bytes()
-        self.client.post("/simulations")
+        self.client.post("/api/simulations")
         self.assertEqual(self.run_file.read_bytes(), first_run)
 
 
 class RunSimulationWithConfig(SimulationBaseTestCase):
     def test_config_from_body_is_used(self):
         # With no queue, r3 (arrives at tick 1 while both servers are busy) is dropped
-        response = self.client.post("/simulations", json={"strategy": "round_robin", "max_queue_length": 0})
+        response = self.client.post("/api/simulations", json={"strategy": "round_robin", "max_queue_length": 0})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["dropped"], 1)
         drops = [e for e in self.run_file_events() if e["event"] == "REQUEST_DROPPED"]
@@ -260,15 +260,15 @@ class RunSimulationWithConfig(SimulationBaseTestCase):
 
 class RunSimulationUsesCurrentServers(SimulationBaseTestCase):
     def test_server_changes_affect_the_next_run(self):
-        self.client.delete("/servers/s2")
-        self.client.post("/simulations")
+        self.client.delete("/api/servers/s2")
+        self.client.post("/api/simulations")
         used_servers = {e["server_id"] for e in self.run_file_events() if e["event"] == "REQUEST_STARTED"}
         self.assertEqual(used_servers, {"s1"})
 
 
 class RunSimulationInvalidConfig(SimulationBaseTestCase):
     def test_returns_422_and_writes_nothing(self):
-        response = self.client.post("/simulations", json={"strategy": "nope"})
+        response = self.client.post("/api/simulations", json={"strategy": "nope"})
         self.assertEqual(response.status_code, 422)
         self.assertFalse(self.run_file.exists())
 
@@ -277,7 +277,7 @@ class RunSimulationNoServers(SimulationBaseTestCase):
     servers = []
 
     def test_returns_400_and_writes_nothing(self):
-        response = self.client.post("/simulations")
+        response = self.client.post("/api/simulations")
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json(), {"detail": "No servers configured: add a server or reset the servers first"})
         self.assertFalse(self.run_file.exists())
@@ -285,8 +285,8 @@ class RunSimulationNoServers(SimulationBaseTestCase):
 
 class GetLatestRun(SimulationBaseTestCase):
     def test_returns_the_run_jsonl_file(self):
-        self.client.post("/simulations")
-        response = self.client.get("/simulations/latest")
+        self.client.post("/api/simulations")
+        response = self.client.get("/api/simulations/latest")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, self.run_file.read_bytes())
         self.assertTrue(response.headers["content-type"].startswith("application/x-ndjson"))
@@ -295,9 +295,11 @@ class GetLatestRun(SimulationBaseTestCase):
 
 class GetLatestRunBeforeAnyRun(SimulationBaseTestCase):
     def test_returns_404(self):
-        response = self.client.get("/simulations/latest")
+        response = self.client.get("/api/simulations/latest")
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json(), {"detail": "No simulation has been run yet: call POST /simulations first"})
+        self.assertEqual(
+            response.json(), {"detail": "No simulation has been run yet: call POST /api/simulations first"}
+        )
 
 
 if __name__ == "__main__":
