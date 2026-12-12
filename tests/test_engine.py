@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from engine import SimRequest, SimServer, SimulationConfig, load_requests, load_servers, simulate, write_run_jsonl
-from engine.loader import save_servers
+from engine.loader import parse_servers, save_servers
 from tools import validate_run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -147,6 +147,47 @@ class OverloadNoHeadOfLineBlocking(OverloadBaseTestCase):
         tiny_start = next(e for e in events if e["event"] == "REQUEST_STARTED" and e["request_id"] == "tiny")
         self.assertEqual(tiny_start["t"], self.EXPECTED_START_TICK)
         self.assertEqual(tiny_start["server_id"], "small")
+
+
+# --- Draining servers (rate_limit_per_sec = 0) ------------------------------
+
+
+class DrainingServerBaseTestCase(unittest.TestCase):
+    def setUp(self):
+        self.servers = [
+            SimServer("active", cpu_units_per_tick=10, mem_mb=512, rate_limit_per_sec=1),
+            SimServer("draining", cpu_units_per_tick=10, mem_mb=2048, rate_limit_per_sec=0),
+        ]
+
+
+class DrainingServerIsNeverUsed(DrainingServerBaseTestCase):
+    def test_draining_server_starts_no_requests(self):
+        requests = [req(f"r{i}", 0, 10, 100, i) for i in range(5)]
+        events = simulate(self.servers, requests)
+        used_servers = {e["server_id"] for e in events if e["event"] == "REQUEST_STARTED"}
+        self.assertEqual(used_servers, {"active"})
+        ok, errors = run_validator(self.servers, requests, events)
+        self.assertTrue(ok, errors)
+
+
+class DrainingServerOnlyFitIsDropped(DrainingServerBaseTestCase):
+    def test_request_that_fits_only_draining_server_is_dropped(self):
+        # 1024 MB fits only "draining"; without the drop it would wait forever
+        events = simulate(self.servers, [req("big", 0, 10, 1024, 0)])
+        drops = {e["request_id"]: e["reason"] for e in events if e["event"] == "REQUEST_DROPPED"}
+        self.assertEqual(drops, {"big": "no_server_fits"})
+
+
+
+class DrainingServerCanBeLoaded(DrainingServerBaseTestCase):
+    def test_loader_accepts_rate_limit_zero(self):
+        data = {"servers": [{"id": "d", "cpu_units_per_tick": 5, "mem_mb": 256, "rate_limit_per_sec": 0}]}
+        self.assertEqual(parse_servers(data)[0].rate_limit_per_sec, 0)
+
+    def test_loader_rejects_negative_rate_limit(self):
+        data = {"servers": [{"id": "d", "cpu_units_per_tick": 5, "mem_mb": 256, "rate_limit_per_sec": -1}]}
+        with self.assertRaises(ValueError):
+            parse_servers(data)
 
 
 # --- Randomized scenarios ---------------------------------------------------

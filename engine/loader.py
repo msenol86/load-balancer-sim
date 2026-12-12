@@ -34,9 +34,12 @@ def parse_servers(data: dict) -> list[SimServer]:
 def validate_server(server: SimServer) -> None:
     if not server.id:
         raise ValueError("SimServer id must not be empty")
-    for field in ("cpu_units_per_tick", "mem_mb", "rate_limit_per_sec"):
+    for field in ("cpu_units_per_tick", "mem_mb"):
         if getattr(server, field) <= 0:
             raise ValueError(f"SimServer '{server.id}': {field} must be > 0")
+    # 0 is allowed: the server is draining and accepts no new requests
+    if server.rate_limit_per_sec < 0:
+        raise ValueError(f"SimServer '{server.id}': rate_limit_per_sec must be >= 0")
 
 
 def load_servers(path: Path) -> list[SimServer]:

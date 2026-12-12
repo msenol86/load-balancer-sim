@@ -162,6 +162,38 @@ the problem. Reviewing every file myself was necessary, not optional.
 
 ---
 
+### 6. Company clarification and draining servers (rate limit 0)
+
+I emailed the company about the inconsistency found in entry 1. Their answer: follow
+`validate_run.py` (one request per server at a time, full CPU); the default run must pass
+the validator unchanged; the concurrent model is an optional extra behind a flag. They
+also confirmed that in this model the rate limit only has an effect when it is 0, and
+that the engine must still enforce it.
+
+**Prompt (summary):** "Allow a rate limit of 0. Treat such a server as draining and log
+a warning that it accepts no new requests."
+
+**AI output:**
+- The loader accepts `rate_limit_per_sec = 0` (negative values are still rejected).
+- The AI pointed out a hang that allowing 0 alone would cause: a request that fits only
+  on draining servers would wait in the queue forever. Such requests are now dropped on
+  arrival as `no_server_fits`, which only counts servers with a rate limit above 0.
+- `simulate()` logs one warning per draining server; the CLI prints it as
+  `WARNING: Server 's2' is in draining mode ...`.
+
+**Verification:**
+- 5 new tests: a draining server is never used (and the run passes the validator), a
+  request that fits only a draining server is dropped, the warning is logged once, the
+  loader accepts 0 and rejects negative values. All 15 tests pass.
+- The default `output/run.jsonl` is unchanged, and the old-vs-new comparison on 3,500
+  random runs still shows identical events.
+- Ran the CLI with a draining server: warning printed, output `RESULT: VALID`.
+
+**Decision:** Follow the validator's model as the company asked. The concurrent model is
+not built; it is noted as a possible extension.
+
+---
+
 <!--
 Template for new entries:
 

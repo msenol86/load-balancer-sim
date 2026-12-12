@@ -6,13 +6,15 @@ Example:
 
 import argparse
 import json
+import logging
 from pathlib import Path
 
 from . import STRATEGIES, SimulationConfig, load_requests, load_servers, simulate, summarize, write_run_jsonl
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run the load balancer simulation.")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    ap =argparse.ArgumentParser(description="Run the load balancer simulation.")
     ap.add_argument("--servers", default="data/servers.json")
     ap.add_argument("--requests", default="data/requests.csv")
     ap.add_argument("--out", default="output/run.jsonl")

@@ -6,12 +6,14 @@ Execution model (matches the provided validate_run.py):
     t + ceil(work_units / s.cpu_units_per_tick).
   - Memory: a request can only run on a server with mem_mb >= request.mem_mb.
   - Rate limit: at most rate_limit_per_sec REQUEST_STARTED events per server per tick.
+    A server with rate_limit_per_sec = 0 is "draining": it never starts a request.
 
 Order of processing inside one tick t (this is also the event order in run.jsonl):
   1. FINISHED  - requests whose finish time is t release their server
                  (in server id order).
   2. ARRIVED   - requests with arrival t are read in requests.csv order.
-                 Invalid requests and requests no server can ever fit are dropped here.
+                 Invalid requests and requests no non-draining server can fit
+                 are dropped here.
   3. TIMEOUT   - queued requests that have waited more than max_wait_ticks are dropped.
   4. STARTED   - the queue is scanned in FIFO order (arrival tick, then csv order).
                  Each request goes to the server picked by the strategy among all
@@ -24,6 +26,7 @@ Each step is a separate function. A step never changes the values it is given:
 it returns new values plus the events it produced.
 """
 
+import logging
 import math
 from collections import Counter
 from collections.abc import Sequence
@@ -32,6 +35,8 @@ from typing import NamedTuple
 
 from .models import DropReason, Event, EventType, SimRequest, SimServer, SimulationConfig
 from .strategies import Strategy, make_strategy
+
+logger = logging.getLogger(__name__)
 
 
 class RunningJob(NamedTuple):
@@ -55,7 +60,8 @@ def simulate(
 
     servers = sorted(servers, key=lambda s: s.id)
     strategy: Strategy = make_strategy(config.strategy, servers)
-    max_server_mem: int = max(s.mem_mb for s in servers)
+    warn_about_draining_servers(servers)
+    accepting_servers = [s for s in servers if s.rate_limit_per_sec > 0]
     arrivals = group_by_arrival(requests)
     arrival_ticks = sorted(arrivals.keys())
 
@@ -65,7 +71,7 @@ def simulate(
     t = arrival_ticks[0] if arrival_ticks else None
     while t is not None:
         running, finished = finish_requests(running, t)
-        accepted, arrived = admit_arrivals(arrived=arrivals.get(t, []), t=t, max_server_mem=max_server_mem)
+        accepted, arrived = admit_arrivals(arrived=arrivals.get(t, []), t=t, accepting_servers=accepting_servers)
         queue, timed_out = drop_timeouts(queue + accepted, t, config.max_wait_ticks)
         queue, running, started = start_requests(queue, running, servers, strategy, t)
         queue, overflowed = enforce_queue_limit(queue, config.max_queue_length, t)
@@ -91,14 +97,14 @@ def finish_requests(running: RunningMap, t: int) -> tuple[RunningMap, list[Event
 
 
 def admit_arrivals(
-    arrived: Sequence[SimRequest], t: int, max_server_mem: int
+    arrived: Sequence[SimRequest], t: int, accepting_servers: Sequence[SimServer]
 ) -> tuple[list[SimRequest], list[Event]]:
     """Step 2: record arrivals; return the requests that may enter the queue."""
     accepted: list[SimRequest] = []
     events: list[Event] = []
     for request in arrived:
         events.append(make_event(t, EventType.ARRIVED, request))
-        reason = rejection_reason(request, max_server_mem)
+        reason = rejection_reason(request, accepting_servers)
         if reason is None:
             accepted.append(request)
         else:
@@ -201,13 +207,28 @@ def next_arrival(arrival_ticks: Sequence[int], t: int) -> int | None:
     return None
 
 
-def rejection_reason(request: SimRequest, max_server_mem: int) -> DropReason | None:
-    """Why a request must be dropped on arrival, or None if it may be queued."""
+def rejection_reason(request: SimRequest, accepting_servers: Sequence[SimServer]) -> DropReason | None:
+    """Why a request must be dropped on arrival, or None if it may be queued.
+
+    `accepting_servers` excludes draining servers (rate limit 0): they never start
+    a request, so a request that only fits on them would wait forever.
+    """
     if request.work_units <= 0 or request.mem_mb < 0:
         return DropReason.INVALID
-    if request.mem_mb > max_server_mem:
+    if not any(server.mem_mb >= request.mem_mb for server in accepting_servers):
         return DropReason.NO_FIT
     return None
+
+
+def warn_about_draining_servers(servers: Sequence[SimServer]) -> None:
+    """Log a warning for each server with rate_limit_per_sec = 0."""
+    for server in servers:
+        if server.rate_limit_per_sec == 0:
+            logger.warning(
+                "Server '%s' is in draining mode (rate_limit_per_sec = 0): it accepts no new "
+                "requests; requests already running on it still finish.",
+                server.id,
+            )
 
 
 def can_start(server: SimServer, request: SimRequest, running: RunningMap, starts: Counter[str]) -> bool:

@@ -19,7 +19,7 @@ class SimServer:
     id: str
     cpu_units_per_tick: int
     mem_mb: int
-    rate_limit_per_sec: int  # max REQUEST_STARTED events per tick (1 tick = 1 second)
+    rate_limit_per_sec: int  # max REQUEST_STARTED events per tick (1 tick = 1 second); 0 = draining
 
     def runtime_for(self, request: SimRequest) -> int:
         """Ticks needed to finish `request` when it has this server's full CPU."""
@@ -50,7 +50,7 @@ class DropReason(StrEnum):
     """Reasons attached to REQUEST_DROPPED events."""
 
     INVALID = "invalid_request"   # work_units <= 0 or mem_mb < 0
-    NO_FIT = "no_server_fits"     # request needs more memory than any server has
+    NO_FIT = "no_server_fits"     # no server that accepts requests has enough memory
     TIMEOUT = "timeout"           # waited longer than max_wait_ticks
     QUEUE_FULL = "queue_full"     # queue already holds max_queue_length requests
 
