@@ -40,3 +40,15 @@ export const api = {
 }
 
 export const LATEST_RUN_URL = '/api/simulations/latest'
+
+// The latest run.jsonl as text, or null if no simulation has been run yet (the API answers 404)
+export async function fetchLatestRun() {
+  const response = await fetch(LATEST_RUN_URL)
+  if (response.status === 404) {
+    return null
+  }
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response))
+  }
+  return response.text()
+}

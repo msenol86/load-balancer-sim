@@ -43,21 +43,76 @@ button {
   margin-right: 4px;
 }
 
-dialog {
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  padding: 16px;
-}
-
-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.4);
-}
-
-/* Long request lists scroll inside the dialog */
-.dialog-body {
-  max-height: 60vh;
+/* The requests list below the "Show requests" button; long lists scroll inside the box */
+.requests-box {
+  max-height: 240px;
   overflow-y: auto;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  padding: 8px;
+  margin: 8px 0 12px;
+  width: fit-content; /* a block (so it sits below the button), only as wide as the table */
+  max-width: 100%;
+}
+
+.requests-box table {
+  margin-bottom: 0;
+}
+
+/* Replay timeline: one row per tick, scrolls down for long runs */
+.timeline {
+  max-height: 400px;
+  overflow-y: auto;
+  width: fit-content;
+  max-width: 100%;
   margin-bottom: 12px;
+}
+
+.timeline table {
+  margin-bottom: 0;
+}
+
+.timeline th,
+.timeline td {
+  min-width: 48px;
+  text-align: center;
+}
+
+/* The header row stays visible while the ticks scroll under it */
+.timeline thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fff;
+}
+
+.timeline tbody tr {
+  cursor: pointer;
+}
+
+.timeline tr.current th,
+.timeline tr.current td {
+  border-top: 2px solid #1a73e8;
+  border-bottom: 2px solid #1a73e8;
+}
+
+.timeline tr.current th {
+  background: #e8f0fe;
+}
+
+.timeline tr.future {
+  opacity: 0.25;
+}
+
+.replay-state {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.chip {
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .error {

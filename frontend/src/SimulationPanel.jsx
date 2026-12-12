@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api, LATEST_RUN_URL } from './api.js'
-import RequestsDialog from './RequestsDialog.jsx'
+import RequestsBox from './RequestsBox.jsx'
 
 // Same names as StrategyName in engine/models.py
 const STRATEGIES = ['fastest', 'best_fit', 'round_robin']
@@ -22,7 +22,8 @@ function toOptionalNumber(text) {
   return text === '' ? null : Number(text)
 }
 
-export default function SimulationPanel() {
+// onRunFinished is called after every successful run (the replay panel then loads the new run.jsonl)
+export default function SimulationPanel({ onRunFinished }) {
   const [strategy, setStrategy] = useState(STRATEGIES[0])
   const [maxQueueLength, setMaxQueueLength] = useState('')
   const [maxWaitTicks, setMaxWaitTicks] = useState('')
@@ -41,6 +42,7 @@ export default function SimulationPanel() {
         max_wait_ticks: toOptionalNumber(maxWaitTicks),
       }
       setSummary(await api.runSimulation(config))
+      onRunFinished()
     } catch (e) {
       setError(e.message)
       setSummary(null)
@@ -52,9 +54,8 @@ export default function SimulationPanel() {
   return (
     <section>
       <h2>Simulation</h2>
-      <p>
-        Input: requests.csv <RequestsDialog />
-      </p>
+      <p>Input: requests.csv</p>
+      <RequestsBox />
       <form onSubmit={runSimulation} className="row">
         <label>
           Strategy{' '}

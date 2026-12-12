@@ -1,33 +1,34 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { api } from './api.js'
 
-// A button that opens a modal with the requests from requests.csv.
-// Uses the browser's <dialog> element: showModal() blocks the page behind it, and Esc closes it.
-export default function RequestsDialog() {
-  const dialogRef = useRef(null)
-  const [requests, setRequests] = useState([])
+// A button that shows the requests from requests.csv in a scrollable box right below it.
+// The box stays empty (and hidden) until the button is pressed; pressing it again hides it.
+export default function RequestsBox() {
+  const [requests, setRequests] = useState(null) // null = box hidden
   const [error, setError] = useState('')
 
-  async function open() {
+  async function toggle() {
     setError('')
+    if (requests !== null) {
+      setRequests(null)
+      return
+    }
     try {
       setRequests(await api.listRequests()) // load fresh each time, in case requests.csv changed
     } catch (e) {
       setError(e.message)
     }
-    dialogRef.current.showModal()
   }
 
   return (
-    <>
-      <button type="button" onClick={open}>
-        Show requests
+    <div>
+      <button type="button" onClick={toggle}>
+        {requests === null ? 'Show requests' : 'Hide requests'}
       </button>
+      {error && <p className="error">{error}</p>}
 
-      <dialog ref={dialogRef}>
-        <h3>Requests ({requests.length})</h3>
-        {error && <p className="error">{error}</p>}
-        <div className="dialog-body">
+      {requests !== null && (
+        <div className="requests-box">
           <table>
             <thead>
               <tr>
@@ -49,10 +50,7 @@ export default function RequestsDialog() {
             </tbody>
           </table>
         </div>
-        <button type="button" onClick={() => dialogRef.current.close()}>
-          Close
-        </button>
-      </dialog>
-    </>
+      )}
+    </div>
   )
 }
