@@ -7,7 +7,9 @@ A deterministic, tick-based load balancer simulation with a FastAPI backend and 
 - **Backend** (`api/`): FastAPI. Manages the servers and runs simulations. All routes are under `/api`.
 - **Dashboard** (`frontend/`): React. Add, edit and delete servers, run simulations, and replay a run tick by tick.
 
-How AI was used in this project is documented in [AI_USAGE.md](AI_USAGE.md).
+- **Design** (architecture, execution model, scheduling, rate limiting, overload handling, assumptions
+  and trade-offs): [DESIGN.md](DESIGN.md)
+- **How AI was used:** [AI_USAGE.md](AI_USAGE.md)
 
 ## How to run (Docker only)
 
