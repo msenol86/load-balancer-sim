@@ -25,7 +25,7 @@ what the AI produced, and how each output was verified before it was accepted.
 ### 1. Requirement analysis
 
 **Prompt (summary):** "Read the assignment PDF and the provided test data. Explain
-what kind of project this is and how much effort it needs."
+what kind of project this is."
 
 **AI output:**
 - Summarized the requirements: a deterministic, tick-based load balancer simulation,
@@ -53,21 +53,7 @@ The PDF's concurrent model is noted in the design doc as a possible extension.
 
 ---
 
-### 2. Development environment
-
-**Prompt (summary):** "The project requires Docker Desktop, but I don't want to install
-it on this machine. What do you recommend?"
-
-**AI output:** Suggested developing the engine locally with plain Python (no Docker
-needed) and running `docker compose up` in GitHub Codespaces, which comes with Docker
-preinstalled. Optionally, a GitHub Actions workflow could build the images and run the
-validator on every push.
-
-**Decision:** _TODO_
-
----
-
-### 3. Specification consistency review
+### 2. Specification consistency review
 
 **Prompt (summary):** "List the contradictions between the PDF and the validator,
 with page and line references, so I can review them and ask the company if needed."
@@ -80,13 +66,19 @@ with page and line references, so I can review them and ask the company if neede
 
 It also drafted a clarification email to the company.
 
-**Verification:** _TODO: check each item against the PDF and the validator source myself._
+**Verification:** I went through the list myself and pushed back where the AI's explanation
+was confusing. I first asked for the contradictions *inside the PDF* only (page 3's
+`work_units / cpu_units_per_tick` formula vs. page 5's CPU sharing), then for the PDF vs.
+validator ones, and asked for a concrete example until the difference was clear to me. The first
+answer was long and mixed several kinds of issues; narrowing the question separated the real
+contradictions from things the validator simply does not check.
 
-**Decision:** _TODO: send the email or not; chosen execution model._
+**Decision:** I emailed the company the two points that affect the design (execution model,
+rate limit). Their answer is in entry 5.
 
 ---
 
-### 4. Simulation engine
+### 3. Simulation engine
 
 **Prompt (summary):** "Write the simulation engine for the one-request-per-server model.
 It must be deterministic and pass validate_run.py."
@@ -114,11 +106,11 @@ Overload handling is configurable: `max_queue_length` (0 = drop instead of queue
 - Ran the CLI and the validator manually: `RESULT: VALID`.
 
 **Decision / changes I made:** I reviewed the generated code and requested several
-corrections. See entry 5.
+corrections. See entry 4.
 
 ---
 
-### 5. Code review: corrections I made to the AI's code
+### 4. Code review: corrections I made to the AI's code
 
 I read the generated engine code file by file. The AI's code worked and passed all tests,
 but it did not follow current Python practice in several places. I asked for these changes:
@@ -162,7 +154,7 @@ the problem. Reviewing every file myself was necessary, not optional.
 
 ---
 
-### 6. Company clarification and draining servers (rate limit 0)
+### 5. Company clarification and draining servers (rate limit 0)
 
 I emailed the company about the inconsistency found in entry 1. Their answer: follow
 `validate_run.py` (one request per server at a time, full CPU); the default run must pass
@@ -184,13 +176,187 @@ a warning that it accepts no new requests."
 **Verification:**
 - 5 new tests: a draining server is never used (and the run passes the validator), a
   request that fits only a draining server is dropped, the warning is logged once, the
-  loader accepts 0 and rejects negative values. All 15 tests pass.
+  loader accepts 0 and rejects negative values. All 15 tests passed. (I later removed the
+  warning test; the other four remain.)
 - The default `output/run.jsonl` is unchanged, and the old-vs-new comparison on 3,500
   random runs still shows identical events.
 - Ran the CLI with a draining server: warning printed, output `RESULT: VALID`.
 
 **Decision:** Follow the validator's model as the company asked. The concurrent model is
 not built; it is noted as a possible extension.
+
+---
+
+### 6. More code review, in both directions
+
+I kept reading the code line by line. Changes I asked for:
+
+| What I found | What I asked for | Why |
+|---|---|---|
+| `type Event = dict[...]`, and running requests as plain `(request, finish_t)` tuples | `Event` as a `TypedDict`; running requests as a `NamedTuple` (`job.request`, `job.finish_t`) | Fields have names and types instead of positions |
+| Classes named `Request` and `Server` | `SimRequest` and `SimServer` | `Request` clashes with FastAPI's own `Request` class |
+| `-(-a // b)` to round up | `math.ceil(a / b)` | Readable without explanation |
+| `bisect_right` to find the next arrival; `sorted(arrivals)` on a dict | A plain loop; `sorted(arrivals.keys())` | Explicit is better than clever |
+| `drop_timeouts` built two filtered lists | One loop, like `finish_requests` | Consistent and easier to follow |
+| Tests loaded the validator with `importlib` tricks | `tools/` became a package: `from tools import validate_run` | A normal import |
+| Tests compared events with `sorted(map(json.dumps(..., sort_keys=True)))` | `assertCountEqual` | The standard way to compare lists ignoring order |
+| Tests in a few large classes, with magic numbers like `4` | A base class with shared setup per group, one class per test, and named class constants (`EXPECTED_DROP_TICK = MAX_WAIT_TICKS + 1`) | Each test states what it checks |
+| No formatting rules | Black, isort and Ruff with line length 120 (`pyproject.toml`); the company's `validate_run.py` is excluded | Consistent style, checked by tools |
+
+I also wrote some functions myself (`finish_requests`, `next_arrival`, `enforce_queue_limit`) and
+asked the AI to review them. It found real bugs in my versions, for example:
+
+- `list += "s1"` adds the characters `'s'` and `'1'`, and `list += some_dict` adds the dict's keys
+  (should be `.append(...)`).
+- An off-by-one in the queue limit (`>` instead of `>=` kept one request too many) and a missing
+  `return`.
+- Passing the wrong object to `make_event` (`job` instead of `job.request`).
+
+I kept some suggestions out: for example a clearer rewrite of `RoundRobin.choose` (I kept the
+original after the AI explained it step by step), and a cross-process determinism test with
+different `PYTHONHASHSEED` values (the AI showed it would catch hash-order bugs; I decided not to
+keep it).
+
+**Verification:** After every change: the full test suite, the validator, `output/run.jsonl`
+unchanged (checked with `git diff`), and the 3,500-run old-vs-new comparison of the engine.
+
+---
+
+### 7. Pydantic models
+
+**Prompt (summary):** "Convert the models to Pydantic, one at a time. One model per entity; the
+rules must live in the model."
+
+**AI output and decisions:**
+- `SimServer`: rules as `Field(gt=0)` and `Field(ge=0)` (rate limit 0 allowed); the hand-written
+  `validate_server` is gone. Bad `servers.json` entries now report every broken field at once.
+- `SimRequest`: first with aliases (`id` ← `request_id`, `arrival_t` ← `t`). I decided against two
+  names per field: the fields are now named exactly like the CSV columns (`request_id`, `t`).
+  `work_units <= 0` stays allowed in the model on purpose, so one bad row is dropped at runtime
+  (`invalid_request`) instead of stopping the whole file. Rows that cannot be parsed fail with
+  their line number.
+- `SimulationConfig`: the strategy became a `StrategyName` enum, so a typo is rejected immediately;
+  negative limits are rejected.
+- For the `PUT` endpoint the AI first made `SimServer` inherit from a settings model. That moved
+  `id` to the end of the API docs, so I asked for two independent models instead: `SimServer` in
+  `engine/models.py`, and `UpdateSimServer` (no id) in `api/schemas.py`, which holds API-only models.
+
+**Verification:** All tests after each model; the 3,500-run comparison; small CSV files with bad
+values to check the error messages.
+
+---
+
+### 8. FastAPI backend
+
+**Prompt (summary):** Endpoints one at a time: health, list, create, update, delete servers, reset,
+list requests, run a simulation, download the latest `run.jsonl`.
+
+**AI output:** `api/main.py` with all routes under `/api` (docs at `/api/docs`). File paths are
+FastAPI dependencies, so the tests point the API at temporary files. Writes use the engine's atomic
+write and a `threading.Lock` around read-modify-write. Errors: 409 duplicate id, 404 unknown id,
+400 no servers, 422 invalid input.
+
+**Decisions I made:**
+- The AI proposed a "working copy" design (`runtime/servers.json`, copied from the defaults). I
+  found it too complex and had it reverted. Instead, `data/servers.json` is edited directly, and
+  `POST /api/servers/reset` restores it from `data/servers-default.json` (first from a list in the
+  code; I then asked to remove that duplicate and read the file).
+- The sample-data tests broke when I changed `data/servers.json` through the API docs page,
+  because they read that file. I added `data/servers-default.json` and pointed those tests at it.
+- I moved all routes under `/api` so the frontend proxy only has to forward one path.
+
+**Verification:** 24 API tests, including every error case, all on temporary files. Each endpoint
+was also called on a real Uvicorn server pointed at a scratch copy of the data, and the resulting
+`run.jsonl` was checked with the validator.
+
+---
+
+### 9. React dashboard
+
+**Prompt (summary):** "A very simple React dashboard in `frontend/`, in the same repository."
+
+**AI output:** A Vite + React app: a server table (add, inline edit, delete, reset), a simulation
+panel (strategy, limits, summary, download link), and a "Show requests" button.
+
+**Decisions I made:**
+- Same repository, not a separate one: the submission is one link, and `docker compose up` must
+  start everything.
+- No CORS: the Vite dev server (and later nginx) forwards `/api` to the backend, so the browser sees
+  one origin.
+- A standard Vite build (Node.js LTS installed for development) rather than React without a build step.
+- The requests first opened in a modal; I asked for a scrollable box below the button instead.
+
+**Verification:** `npm run lint` and `npm run build`; every flow clicked through in a browser against
+a real backend that used scratch copies of the data files, so my own data stayed untouched. One problem
+found that way: the running Vite dev server cached a half-edited file and showed a blank page; a
+reload after touching the file fixed it.
+
+---
+
+### 10. Replay visualization
+
+I still did not fully understand round robin, so I asked for a tick-by-tick visualization.
+
+**AI output:** A replay panel built only from `run.jsonl` (no backend change): a timeline with one
+row per tick and one column per server, the queue length, Play/Pause/Prev/Next, a speed choice, and
+the state at the current tick (servers, waiting queue, events in processing order).
+
+**Decisions I made:** I asked to rotate the table (ticks as rows), since runs can be long but there
+are only a few servers.
+
+**What I learned:** With the sample data, `round_robin` and `fastest` gave the same result. The AI
+explained why (they only differ when several servers are free and the next one in the rotation is
+the slower one) and suggested a setup to see it: a slow `s1` and a fast `s2`. In the replay, round
+robin then puts the large `r1` on the slow server for 20 ticks.
+
+**Verification:** Stepped through the sample run in the browser and compared each tick with the
+same run worked out by hand earlier (r3 waits at tick 1 and starts on `s1` at tick 2).
+
+---
+
+### 11. Docker
+
+**AI output:** A backend image (`python:3.14-slim`, only the runtime dependencies), a two-stage
+frontend image (Node builds, nginx serves and forwards `/api`), and `docker-compose.yml`: one
+published port (8080), a healthcheck on `/api/health`, and `data/` and `output/` mounted from the
+project folder.
+
+**Verification:** Before the first container run, the AI checked the parts that do not need Docker:
+it started the backend from only the files the image copies, ran the healthcheck command, and did a
+clean `npm ci` + `npm run build`. I then ran `docker compose up --build` in GitHub Codespaces: the
+dashboard and API worked through nginx.
+
+**ARM64 (Apple Silicon) check:** many reviewers use ARM Macs, while Codespaces runs on x86. I asked
+whether anything could break on ARM. The AI checked the only native code in the project: PyPI has a
+Linux ARM64 wheel of `pydantic_core` for Python 3.14, and `package-lock.json` includes the Linux ARM64
+(musl) builds of `rolldown`, `lightningcss` and `oxlint`. I then built both images for ARM64 in the
+Codespace with emulation (`docker buildx build --platform linux/arm64`); both built without errors.
+
+---
+
+### 12. Documentation
+
+**AI output:** `README.md` (Docker-only run instructions, data files, local development) and
+`DESIGN.md` (architecture, execution model, tick order and tie-breaking, scheduling, rate limiting,
+overload handling, storage, assumptions and trade-offs, testing).
+
+**Verification:** I had the AI check every claim in `DESIGN.md` against the current code. It
+corrected two sentences that were too broad: not every loading error names a line number, and the
+sample-run test is skipped when the company's sample file is missing. I asked for explanations of
+parts I did not understand (for example the Docker bind mounts).
+
+---
+
+## Summary
+
+- **What the AI did well:** reading the specification quickly, finding the PDF/validator
+  contradiction, writing working code with tests, and verifying its own changes (validator runs,
+  old-vs-new comparisons, browser checks).
+- **Where I had to step in:** outdated idioms, overly clever code, designs more complex than needed
+  (the working copy), and explanations that were too long. I reviewed every file and asked for
+  changes until I could explain each part myself.
+- **Verification was never skipped:** every change ran against the test suite and the provided
+  validator, and the default `run.jsonl` was checked to stay identical.
 
 ---
 
